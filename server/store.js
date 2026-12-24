@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { countView, visitorKey, dayOf, newSalt } from "./views.js";
 import { stopsOf, walkKey } from "./route.js";
+import { planCard, previewHtml } from "./preview.js";
 
 // ---------------------------------------------------------------------------
 // Layout under the data dir. Only data/ and media/ are ever served publicly.
@@ -17,6 +18,9 @@ import { stopsOf, walkKey } from "./route.js";
 //   library/instance.json       { owner } -- whose home gallery "/" shows
 //   data/home.json              { gallery } -> what "/" shows; absent = landing page
 //   data/galleries/<id>.json    one public projection per gallery, any owner
+//   data/previews/<id>.html     what a chat is told about its link, and
+//   data/previews/<id>-*.jpg    the picture it shows (see server/preview.js)
+//   library/cards.json          gallery token -> which photos are on that picture
 //   media/<uid>/                content-hashed derivatives (public by obscurity)
 //   originals/<uid>/            never served
 //
@@ -37,12 +41,14 @@ const readJson = async (p, fallback) => {
   try { return JSON.parse(await readFile(p, "utf8")); }
   catch (e) { if (e.code === "ENOENT") return fallback; throw e; }
 };
-async function atomicWrite(p, data) {
+async function replaceFile(p, bytes) {
   await mkdir(path.dirname(p), { recursive: true });
   const tmp = `${p}.tmp`;
-  await writeFile(tmp, JSON.stringify(data, null, 2) + "\n");
+  await writeFile(tmp, bytes);
   await rename(tmp, p);
 }
+const atomicWrite = (p, data) => replaceFile(p, JSON.stringify(data, null, 2) + "\n");
+const gone = (p) => unlink(p).catch(() => {});
 const byT = (a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0);
 
 // Gallery ids double as share URLs, so they are random: 12 chars from a
@@ -60,6 +66,8 @@ export const UID_RE = /^[0-9a-f]{16}$/;
 // somebody signs in and adopts it. Deliberately not a valid uid, so it can
 // never collide with a real one or turn up in users().
 export const LEGACY = "legacy";
+// The preview of "/" itself. Not a name any gallery could have.
+const FRONT = "_home";
 
 // The public shape of a moment. Whitelist, never blacklist: a new private field
 // on the library record must be added here on purpose before it can leak.
@@ -167,8 +175,12 @@ export class Library {
 }
 
 export class Store {
-  constructor(dataDir) {
+  // `cards(done)` makes the queue that draws the pictures (see server/card.js).
+  // Left out, links are still described, in words only.
+  constructor(dataDir, { cards = null } = {}) {
     this.dir = dataDir;
+    this.cards = cards?.((...drawn) => this.#hang(...drawn)) ?? null;
+    this.told = new Map();   // name -> the preview last written for it
     this.paths = {
       users: path.join(dataDir, "users"),
       owners: path.join(dataDir, "library", "owners.json"),
@@ -178,6 +190,8 @@ export class Store {
       instance: path.join(dataDir, "library", "instance.json"),
       home: path.join(dataDir, "data", "home.json"),
       pubGalleries: path.join(dataDir, "data", "galleries"),
+      previews: path.join(dataDir, "data", "previews"),
+      cards: path.join(dataDir, "library", "cards.json"),
       legacyLibrary: path.join(dataDir, "library"),
       legacyMomentsV1: path.join(dataDir, "library", "moments.json"),
       legacyTracksV1: path.join(dataDir, "library", "tracks.json"),
@@ -197,7 +211,7 @@ export class Store {
 
   // Returns how the volume was brought up: existing | migrated | seeded | empty.
   async init(seedDir) {
-    for (const d of ["library", "users", "data/galleries", "media", "originals"]) await mkdir(path.join(this.dir, d), { recursive: true });
+    for (const d of ["library", "users", "data/galleries", "data/previews", "media", "originals"]) await mkdir(path.join(this.dir, d), { recursive: true });
     const how = await this.#bring(seedDir);
     await this.reconcile();
     return how;
@@ -364,6 +378,70 @@ export class Store {
     });
   }
 
+  // Everything one gallery answers at: its token for ever, its own name while it
+  // has one, and "/" if it is the front page. The pretty name is a second copy
+  // under that name, so the viewer resolves /singaporeeats with one fetch and
+  // no routing; beside each copy is what a chat is told about that address.
+  async #publish(projection, { slug = null, front = false, card = null } = {}) {
+    const about = (at) => previewHtml(projection, { path: at, card: card && `data/previews/${card.file}` });
+    for (const name of [projection.id, slug].filter(Boolean)) {
+      await atomicWrite(path.join(this.paths.pubGalleries, `${name}.json`), projection);
+      await this.#tell(name, about(slug ? `/${slug}` : `/g/${projection.id}`));
+    }
+    if (front) await this.#tell(FRONT, about("/"));
+  }
+  // Every write publishes every gallery, and hardly any change what a link says
+  // about itself, so only the ones that do are written again.
+  async #tell(name, html) {
+    if (this.told.get(name) === html) return;
+    await replaceFile(path.join(this.paths.previews, `${name}.html`), html);
+    this.told.set(name, html);
+  }
+  // ...and one name that stops answering.
+  async #retire(name) {
+    this.told.delete(name);
+    await gone(path.join(this.paths.pubGalleries, `${name}.json`));
+    await gone(path.join(this.paths.previews, `${name}.html`));
+  }
+
+  // --- the picture on a shared link -------------------------------------------
+  #cardFile() { return readJson(this.paths.cards, {}); }
+  async #dropCard(cards, token) {
+    this.cards?.forget(token);
+    if (!cards[token]) return;
+    await gone(path.join(this.paths.previews, cards[token].file));
+    delete cards[token];
+  }
+  // The picture a gallery has now, asking for a better one if its photos moved
+  // on. A photo taken out of the gallery comes off the picture at once, not
+  // when the next one is ready: somebody took it out for a reason.
+  async #cardFor(projection, cards) {
+    const { id, moments } = projection, has = cards[id];
+    const in_ = new Set(moments.map((m) => m.id));
+    if (has && !(has.ids.every((m) => in_.has(m)) && (await exists(path.join(this.paths.previews, has.file))))) await this.#dropCard(cards, id);
+    const plan = this.cards && planCard(moments);
+    if (plan && plan.name !== cards[id]?.name) this.cards.want(id, plan, { first: !cards[id] });
+    return cards[id] ?? null;
+  }
+  // A picture has been drawn, outside the queue of writes because it takes a
+  // second and nobody should wait for it. By now the gallery may have changed
+  // or gone, so what is on the picture is checked again before anybody sees it.
+  #hang(token, plan, jpeg) {
+    return this.serialize(async () => {
+      const projection = await readJson(path.join(this.paths.pubGalleries, `${token}.json`), null);
+      const in_ = new Set(projection?.moments.map((m) => m.id));
+      if (!projection || !plan.ids.every((id) => in_.has(id))) return;
+      const cards = await this.#cardFile(), old = cards[token]?.file;
+      cards[token] = { name: plan.name, file: `${token}-${plan.name}.jpg`, ids: plan.ids };
+      await replaceFile(path.join(this.paths.previews, cards[token].file), jpeg);
+      await atomicWrite(this.paths.cards, cards);
+      const slug = Object.entries(await this.slugs()).find(([, t]) => t === token)?.[0];
+      const front = (await readJson(this.paths.home, {})).gallery === token;
+      await this.#publish(projection, { slug, front, card: cards[token] });
+      if (old && old !== cards[token].file) await gone(path.join(this.paths.previews, old));
+    });
+  }
+
   // Publish one person's galleries and retire the ones they have deleted.
   // Scoped by the owners index: pruning by "everything not in this list" would
   // delete every other person's gallery on the volume.
@@ -371,33 +449,33 @@ export class Store {
     const run = async () => {
       const lib = this.library(uid);
       const [moments, tracks, galleries] = await Promise.all([lib.moments(), lib.tracks(), lib.galleries()]);
-      await mkdir(this.paths.pubGalleries, { recursive: true });
       const owners = await this.#owners();
       const slugs = await this.slugs();
       const walks = await this.walks();
+      const cards = await this.#cardFile();
+      // "/" belongs to the instance owner; everyone else shares by link. Until
+      // anyone has signed in, that is the library the deployment came with.
+      const owner = await this.ownerUid();
+      const front = owner === uid || (uid === LEGACY && !owner);
+      const home = front ? galleries.find((g) => g.home) : null;
       // Which galleries were this person's BEFORE this pass. Both prunes need
       // it, and the owners prune below is about to forget the deleted ones.
       const wasMine = new Set(Object.entries(owners).filter(([, o]) => o === uid).map(([id]) => id));
       const keep = new Set();
       for (const g of galleries) {
         const projection = materializeGallery(g, moments, tracks, walks);
-        await atomicWrite(path.join(this.paths.pubGalleries, `${g.id}.json`), projection);
+        await this.#publish(projection, { slug: g.slug, front: g === home, card: await this.#cardFor(projection, cards) });
         owners[g.id] = uid;
         keep.add(g.id);
-        // The pretty name is published as a second copy under its own name, so
-        // the viewer resolves /singaporeeats with one fetch and no routing.
-        // The token file stays forever: a link already sent must keep working.
-        if (g.slug) {
-          await atomicWrite(path.join(this.paths.pubGalleries, `${g.slug}.json`), projection);
-          slugs[g.slug] = g.id;
-        }
+        if (g.slug) slugs[g.slug] = g.id;
       }
       const dropped = [];
       for (const id of wasMine) {
         if (keep.has(id)) continue;
         delete owners[id];
         dropped.push(id);
-        await unlink(path.join(this.paths.pubGalleries, `${id}.json`)).catch(() => {});
+        await this.#retire(id);
+        await this.#dropCard(cards, id);
       }
       // ...and its view count goes with it, so a later token cannot inherit
       // somebody else's number.
@@ -410,18 +488,13 @@ export class Store {
         if (!wasMine.has(tok) && !keep.has(tok)) continue;
         if (mine.get(tok) === slug) continue;
         delete slugs[slug];
-        await unlink(path.join(this.paths.pubGalleries, `${slug}.json`)).catch(() => {});
+        await this.#retire(slug);
       }
       await atomicWrite(this.paths.owners, owners);
       await atomicWrite(this.paths.slugs, slugs);
-      // "/" belongs to the instance owner; everyone else shares by link. Until
-      // anyone has signed in, that is the library the deployment came with.
-      const owner = await this.ownerUid();
-      if (owner === uid || (uid === LEGACY && !owner)) {
-        const home = galleries.find((g) => g.home);
-        if (home) await atomicWrite(this.paths.home, { gallery: home.id });
-        else await unlink(this.paths.home).catch(() => {});
-      }
+      await atomicWrite(this.paths.cards, cards);
+      if (home) await atomicWrite(this.paths.home, { gallery: home.id });
+      else if (front) { await gone(this.paths.home); await this.#retire(FRONT); }
     };
     return locked ? run() : this.serialize(run);
   }
@@ -434,14 +507,21 @@ export class Store {
     // A deployment that has never been signed into still has a journal to
     // serve -- the seed, or whatever the single-tenant layout left behind.
     if (await this.legacy()) await this.materialize(LEGACY);
-    const owners = await this.#owners();
-    const slugs = await this.slugs();
-    for (const f of await readdir(this.paths.pubGalleries).catch(() => [])) {
-      if (!f.endsWith(".json")) continue;
-      const id = f.slice(0, -5);
-      if (owners[id] || slugs[id]) continue;
-      await unlink(path.join(this.paths.pubGalleries, f)).catch(() => {});
-    }
+    // In the queue like every other write: the pictures those libraries were
+    // missing are being drawn already, and one hung between the two readings
+    // below would look like nobody's.
+    await this.serialize(async () => {
+      const owners = await this.#owners();
+      const slugs = await this.slugs();
+      const pictures = new Set(Object.values(await this.#cardFile()).map((c) => c.file));
+      for (const dir of [this.paths.pubGalleries, this.paths.previews]) {
+        for (const f of await readdir(dir).catch(() => [])) {
+          const name = f.replace(/\.(json|html)$/, "");
+          if (name === f ? pictures.has(f) : owners[name] || slugs[name] || name === FRONT) continue;
+          await gone(path.join(dir, f));
+        }
+      }
+    });
   }
 
   async removeFiles(rels) {
@@ -457,18 +537,21 @@ export class Store {
     return this.serialize(async () => {
       const owners = await this.#owners();
       const slugs = await this.slugs();
+      const cards = await this.#cardFile();
       for (const [id, owner] of Object.entries(owners)) {
         if (owner !== uid) continue;
         delete owners[id];
-        await unlink(path.join(this.paths.pubGalleries, `${id}.json`)).catch(() => {});
+        await this.#retire(id);
+        await this.#dropCard(cards, id);
         for (const [slug, token] of Object.entries(slugs)) {
           if (token !== id) continue;
           delete slugs[slug];
-          await unlink(path.join(this.paths.pubGalleries, `${slug}.json`)).catch(() => {});
+          await this.#retire(slug);
         }
       }
       await atomicWrite(this.paths.owners, owners);
       await atomicWrite(this.paths.slugs, slugs);
+      await atomicWrite(this.paths.cards, cards);
       await rm(path.join(this.paths.users, uid), { recursive: true, force: true });
       await rm(path.join(this.dir, "media", uid), { recursive: true, force: true });
       await rm(path.join(this.dir, "originals", uid), { recursive: true, force: true });

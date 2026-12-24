@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, it, expect } from "vitest";
 import { pinLayer, placeLabels } from "../src/lib/pins.js";
 
@@ -43,6 +44,20 @@ describe("lettering the map", () => {
   });
 });
 
+describe("what a pin looks like", () => {
+  // Both apps wear pins.css beside a stylesheet of their own. The creator's had
+  // a `.chip` too, with `max-width: 100%`, and a pin is a point: every place on
+  // the sign-in page's map was named in four pixels. jsdom lays nothing out, so
+  // no test of the pins could have noticed.
+  const classes = (selector) => [...selector.matchAll(/\.([a-z][\w-]*)/gi)].map((m) => m[1]);
+  const selectors = (file) => readFileSync(file, "utf8").replace(/\/\*[^]*?\*\//g, "").match(/[^{}]+(?=\{)/g).filter((s) => !s.trim().startsWith("@")).flatMap((s) => s.split(",")).map((s) => s.trim());
+  const pins = new Set(selectors("src/pins.css").flatMap(classes));
+  it.each(["admin/admin.css", "src/app.css", "src/theme.css"])("%s has no say in it", (file) => {
+    const meddling = selectors(file).filter((s) => { const last = classes(s.split(/[\s>+~]+/).pop()); return last.length && last.every((c) => pins.has(c)); });
+    expect(meddling).toEqual([]);
+  });
+});
+
 describe("the pins, on a map that says where they are", () => {
   // jsdom lays nothing out, so each one is told its spot and its name's size.
   const frames = () => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(ok, 0))));
@@ -54,34 +69,34 @@ describe("the pins, on a map that says where they are", () => {
     const layer = pinLayer({ container, open: (id) => opened.push(id), mount(el) {
       const i = +el.dataset.place.slice(1), x = 200 + (i % 3) * 6, y = 300 + Math.floor(i / 3) * 6;
       el.querySelector(".ring").getBoundingClientRect = () => ({ left: x - 23, top: y - 23, width: 46, height: 46 });
-      Object.defineProperties(el.querySelector(".chip"), { offsetWidth: { value: 110 }, offsetHeight: { value: 20 } });
+      Object.defineProperties(el.querySelector(".label"), { offsetWidth: { value: 110 }, offsetHeight: { value: 20 } });
       container.append(el);
       return { raise() {}, remove: () => el.remove() };
     } });
     layer.show(groups, { seen: () => false });
-    return { container, layer, opened, chip: (key) => container.querySelector(`[data-place="${key}"] .chip`) };
+    return { container, layer, opened, label: (key) => container.querySelector(`[data-place="${key}"] .label`) };
   }
   it("the one somebody has chosen is always named, however crowded it is there", async () => {
     // Its name used to stay hidden behind a neighbour's: the map flew to a
     // photo and did not say which place it had flown to.
-    const { container, layer, chip } = stand(heap); await frames();
-    const lost = heap.map((g) => g.key).filter((k) => chip(k).classList.contains("crowded"));
+    const { container, layer, label } = stand(heap); await frames();
+    const lost = heap.map((g) => g.key).filter((k) => label(k).classList.contains("crowded"));
     expect(lost.length).toBeGreaterThan(0);                      // or there is nothing to win back
     for (const key of lost) {
       layer.mark(key, null); await frames();
-      expect(chip(key)).not.toHaveClass("crowded");
+      expect(label(key)).not.toHaveClass("crowded");
     }
     layer.mark(null, lost[0]); await frames();                   // pointed at from the itinerary counts too
-    expect(chip(lost[0])).not.toHaveClass("crowded");
+    expect(label(lost[0])).not.toHaveClass("crowded");
     expect(container.dataset.labels).toMatch(/^\d\/9$/);
     layer.clear(); container.remove();
   });
   it("is one stop for a keyboard and one thing to hear, stars included", () => {
     const { container, layer } = stand([{ ...heap[0], google: { rating: 4.42 } }]);
-    const [ring, chip] = container.querySelectorAll("button");
+    const [ring, label] = container.querySelectorAll("button");
     expect(ring).toHaveAccessibleName("Open story: Place 0, 4.4 stars on Google");
-    expect(ring.tabIndex).toBe(0); expect(chip.tabIndex).toBe(-1); expect(chip).toHaveAttribute("aria-hidden", "true");
-    expect(chip).toHaveTextContent("Place 04.4★");
+    expect(ring.tabIndex).toBe(0); expect(label.tabIndex).toBe(-1); expect(label).toHaveAttribute("aria-hidden", "true");
+    expect(label).toHaveTextContent("Place 04.4★");
     layer.clear(); container.remove();
   });
 });

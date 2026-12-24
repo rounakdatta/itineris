@@ -88,8 +88,8 @@ describe.each(Object.entries(ENGINES))("the map, drawn by %s", (engine, on) => {
     expect(names()).toEqual(["Chinatown", "Maxwell", "Merlion"]);   // a and a2 share Chinatown; d has no GPS
     expect(pin("Chinatown").at).toEqual({ lat: 1.28, lng: 103.84 });
     expect(pin("Chinatown").querySelector(".ring img").getAttribute("src")).toBe("/media/a-t.webp");
-    expect(pin("Chinatown").querySelector(".chip").textContent).toBe("Chinatown");
-    expect(pin("Maxwell").querySelector(".chip").textContent).toBe("Maxwell4.4★");
+    expect(pin("Chinatown").querySelector(".label").textContent).toBe("Chinatown");
+    expect(pin("Maxwell").querySelector(".label").textContent).toBe("Maxwell4.4★");
     expect(on.routes()).toBe(2);
   });
   it("puts no number on a pin when the walk is not drawn", async () => {
@@ -114,7 +114,7 @@ describe.each(Object.entries(ENGINES))("the map, drawn by %s", (engine, on) => {
   });
   it("a tap on a photo or on its name opens the story at once; bare map puts it down", async () => {
     await draw();
-    click(pin("Maxwell").querySelector(".chip")); await tick();
+    click(pin("Maxwell").querySelector(".label")); await tick();
     expect(trip.storyOpen).toBe(true); expect(trip.storyMoment.id).toBe("b"); expect(trip.focusId).toBe("b");
     expect(pin("Maxwell")).toHaveClass("on"); expect(+pin("Maxwell").style.zIndex).toBe(1000);
     expect(on.trips().at(-1)).toMatchObject({ lat: 1.2803 });
@@ -127,7 +127,7 @@ describe.each(Object.entries(ENGINES))("the map, drawn by %s", (engine, on) => {
   it("a photo with a spot but no name has a pin without a label", async () => {
     trip.moments = [{ ...structuredClone(moments[0]), id: "e", place: "" }]; trip.tracks = [];
     await draw();
-    expect(pins()).toHaveLength(1); expect(pins()[0].querySelector(".chip")).toBeNull();
+    expect(pins()).toHaveLength(1); expect(pins()[0].querySelector(".label")).toBeNull();
     click(pins()[0].querySelector(".ring")); await tick();
     expect(trip.storyMoment.id).toBe("e");
   });

@@ -71,7 +71,7 @@ const fakePlaces = createServer((req, res) => {
     if (/refuse/i.test(q.textQuery ?? "")) { res.writeHead(403, { "content-type": "application/json" }); return res.end(JSON.stringify({ error: { message: "Places API (New) has not been used in project test before or it is disabled." } })); }
     const c = q.locationBias?.circle?.center ?? { latitude: 0, longitude: 0 };
     const places = /nowhere/i.test(q.textQuery ?? "") ? [] : [{ id: `ChIJfake${(q.textQuery ?? "").replace(/\W/g, "")}`, displayName: { text: q.textQuery }, rating: 4.3, userRatingCount: 24154, primaryTypeDisplayName: { text: "Hawker centre" }, googleMapsUri: "https://maps.google.com/?cid=4242", location: { latitude: c.latitude + 0.00027, longitude: c.longitude }, formattedAddress: "18 Raffles Quay, Singapore" }];
-    res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ places }));
+    setTimeout(() => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ places })); }, /slow/i.test(q.textQuery ?? "") ? 700 : 0);
   });
 });
 await new Promise((r) => fakePlaces.listen(4329, "127.0.0.1", r));
@@ -268,14 +268,22 @@ try {
     const enriched = await until(async () => { const m = (await s1.api("GET", "/creator/api/moments")).body.find((x) => x.id === b.id); return m.google?.placeId ? m : null; });
     ok("a newly named place is looked up right after it is saved", !!enriched && enriched.google.rating === 4.3 && enriched.google.ratingCount === 24154 && enriched.google.type === "Hawker centre" && enriched.google.mapsUri === "https://maps.google.com/?cid=4242", JSON.stringify(enriched?.google));
     ok("...biased to the photo's spot", placesLog.length > asked && placesLog[placesLog.length - 1].q.locationBias.circle.center.latitude === 1.2807);
-    gf = await readJson(path.join(d1, "data", "galleries", `${gid}.json`));
-    const pubB = gf.moments.find((m) => m.id === b.id);
+    // Nobody is waiting for this one, so the library has it a moment before the
+    // gallery does: published means published.
+    const pubB = await until(async () => { const m = (await readJson(path.join(d1, "data", "galleries", `${gid}.json`))).moments.find((x) => x.id === b.id); return m.google ? m : null; });
     ok("...and published with the gallery: rating, count, kind, Google's link -- not the bookkeeping", JSON.stringify(Object.keys(pubB.google).sort()) === JSON.stringify(["mapsUri", "placeId", "rating", "ratingCount", "type"]), JSON.stringify(pubB.google));
     await s1.api("PATCH", `/creator/api/moments/${b.id}`, { place: "Nowhere Cafe" });
     const nothing = await until(async () => { const m = (await s1.api("GET", "/creator/api/moments")).body.find((x) => x.id === b.id); return m.google && m.google.placeId === null ? m : null; });
-    ok("renaming forgets the old details; 'nothing nearby' is remembered, not published", !!nothing && !(await readJson(path.join(d1, "data", "galleries", `${gid}.json`))).moments.find((m) => m.id === b.id).google);
+    ok("renaming forgets the old details; 'nothing nearby' is remembered, not published", !!nothing && await until(async () => !(await readJson(path.join(d1, "data", "galleries", `${gid}.json`))).moments.find((m) => m.id === b.id).google));
     const refused = await s1.api("POST", `/creator/api/moments/${b.id}/google`);
     ok("↻ asks again and reports nothing found", refused.status === 200 && refused.body.google?.placeId === null && !refused.body.placesError, JSON.stringify(refused.body.google));
+    // Renamed while Google was still answering about the old name: that answer
+    // used to land on the new one, and then nobody asked again.
+    await s1.api("PATCH", `/creator/api/moments/${b.id}`, { place: "Slow Cafe" });
+    await until(() => placesLog.some((l) => l.q?.textQuery === "Slow Cafe"));
+    await s1.api("PATCH", `/creator/api/moments/${b.id}`, { place: "Quick Cafe" });
+    const onto = await until(async () => (await s1.api("GET", "/creator/api/moments")).body.find((x) => x.id === b.id).google);
+    ok("a slow answer about the old name is not pinned on the new one", onto?.name === "Quick Cafe", JSON.stringify(onto));
     await s1.api("PATCH", `/creator/api/moments/${b.id}`, { place: "Refuse Me Kopitiam" });
     const err = await until(async () => (await s1.api("GET", "/creator/api/me")).body.places.lastError);
     ok("an API refusal (not enabled, bad key) is surfaced to the admin, not swallowed", /not been used/.test(err ?? ""), err);
@@ -535,7 +543,8 @@ try {
       asked.length > 0 && asked.every((r) => r.q.travelMode === "WALK" && r.key === "test-places"), JSON.stringify(asked[0]?.q?.travelMode));
     ok("...for only the two fields it publishes", asked.every((r) => r.mask === "routes.distanceMeters,routes.polyline.encodedPolyline"), asked[0]?.mask);
 
-    const pub9 = await readJson(path.join(d9, "data", "galleries", `${home.id}.json`));
+    // Cached first and published right after; this waits for the second.
+    const pub9 = await until(async () => { const f = await readJson(path.join(d9, "data", "galleries", `${home.id}.json`)); return f.walks ? f : null; });
     ok("the routed walks reach the published gallery", Object.keys(pub9.walks ?? {}).length === Object.keys(walked).length, `${Object.keys(pub9.walks ?? {}).length} published`);
     const one = Object.values(pub9.walks)[0];
     ok("...each carrying the real distance and the shape of the walk", Number.isFinite(one.m) && typeof one.p === "string" && one.p.length > 0, JSON.stringify(one).slice(0, 90));
@@ -673,8 +682,20 @@ try {
     const jar = (start.headers.getSetCookie?.() ?? []).map((c) => c.split(";")[0]).join("; ");
     ok("...behind a state cookie", /itineris_oauth=/.test(jar));
 
-    ok("a callback with the wrong state is refused", (await fetch(`${s6.BASE}/creator/auth/callback?code=good&state=forged`, { headers: { cookie: jar }, redirect: "manual" })).status === 400);
-    ok("a callback with no state cookie at all is refused", (await fetch(`${s6.BASE}/creator/auth/callback?code=good&state=${state}`, { redirect: "manual" })).status === 400);
+    // These used to be a bare 400 page of their own. Refused is still refused --
+    // no session, ever -- but the person goes back to the page with the button,
+    // still headed where they were going, and it is that page that says so.
+    const call = async (query, cookie = jar) => { const r = await fetch(`${s6.BASE}/creator/auth/callback?${query}`, { headers: cookie ? { cookie } : {}, redirect: "manual" }); return { status: r.status, to: r.headers.get("location"), session: (r.headers.getSetCookie?.() ?? []).some((c) => /^itineris_session=./.test(c)) }; };
+    const refused = (r, to) => r.status === 302 && r.to === to && !r.session;
+    const forged = await call("code=good&state=forged");
+    ok("a callback with the wrong state is refused, back where they were", refused(forged, "/creator/?tab=galleries&trouble=again"), JSON.stringify(forged));
+    const lost = await call(`code=good&state=${state}`, "");
+    ok("a callback with no state cookie at all is refused", refused(lost, "/creator/?trouble=again"), JSON.stringify(lost));
+    ok("a code Google does not honour is refused", refused(await call(`code=bad&state=${encodeURIComponent(state)}`), "/creator/?tab=galleries&trouble=again"));
+    ok("pressing Cancel at Google is not a fault to report", refused(await call("error=access_denied"), "/creator/?tab=galleries"));
+    const away = await fetch(`${s6.BASE}/creator/auth/google?next=%2Fsomebody-elses-page`, { redirect: "manual" });
+    ok("...and the word never lands on a page that would not know it", refused(await call("code=good&state=x", (away.headers.getSetCookie?.() ?? []).map((c) => c.split(";")[0]).join("; ")), "/creator/?trouble=again"));
+    ok("why is in the server's own log", /sign-in: the state did not match/.test(s6.log()) && /sign-in: /.test(s6.log()));
 
     const back = await fetch(`${s6.BASE}/creator/auth/callback?code=good&state=${encodeURIComponent(state)}`, { headers: { cookie: jar }, redirect: "manual" });
     const session = (back.headers.getSetCookie?.() ?? []).map((c) => c.split(";")[0]).find((c) => c.startsWith("itineris_session="));

@@ -36,6 +36,28 @@ describe("the sign-in page", () => {
     render(SignIn, { me });
     expect(new URL(screen.getByRole("link", { name: "Continue with Google" }).href).searchParams.get("next")).toBe("/creator/?text=https%3A%2F%2Fmaps.app.goo.gl%2FAbC#galleries");
   });
+  it("coming back from Google without being signed in, says so once, and still leads where they were going", () => {
+    history.replaceState(null, "", "/creator/?text=https%3A%2F%2Fmaps.app.goo.gl%2FAbC&trouble=again#galleries");
+    const { unmount } = render(SignIn, { me });
+    expect(screen.getByRole("alert")).toHaveTextContent("That didn’t go through. Please try once more.");
+    // The word is out of the address: a reload does not say it again, and
+    // neither does signing in properly.
+    const clean = "/creator/?text=https%3A%2F%2Fmaps.app.goo.gl%2FAbC#galleries";
+    expect(location.pathname + location.search + location.hash).toBe(clean);
+    expect(new URL(screen.getByRole("link", { name: "Continue with Google" }).href).searchParams.get("next")).toBe(clean);
+    unmount();
+    history.replaceState(null, "", "/creator/?trouble=guest");
+    render(SignIn, { me });
+    expect(screen.getByRole("alert")).toHaveTextContent("isn’t on this site’s guest list");
+  });
+  it("...and never repeats what a link tells it to", () => {
+    for (const word of ["Your account is locked, call 555", "constructor", "toString"]) {
+      history.replaceState(null, "", `/creator/?trouble=${encodeURIComponent(word)}`);
+      const { unmount } = render(SignIn, { me });
+      expect(screen.queryByRole("alert")).toBeNull();
+      unmount();
+    }
+  });
   it("says what went wrong, and what a server without Google expects instead", () => {
     const { unmount } = render(SignIn, { me: { ...me, error: "Google did not say who you are." } });
     expect(screen.getByRole("alert")).toHaveTextContent("Google did not say who you are.");

@@ -7,8 +7,20 @@
   import Mark from "../src/components/Mark.svelte";
 
   let { me = null } = $props();
+  // Signing in did not work out, and the server says which of two things to do
+  // about it. The word leaves the address as it is read, so a reload does not
+  // say it again and signing in does not come back to it.
+  const SORRY = new Map([
+    ["again", "That didn’t go through. Please try once more."],
+    ["guest", "That Google account isn’t on this site’s guest list."],
+  ]);
+  const here = new URL(location.href);
+  const sorry = SORRY.get(here.searchParams.get("trouble"));
+  const trouble = $derived(sorry ?? me?.error);
+  here.searchParams.delete("trouble");
   // Come back to whatever was being looked at, not always the front page.
-  const next = typeof location === "undefined" ? `${BASE}/` : location.pathname + location.search + location.hash;
+  const next = here.pathname + here.search + here.hash;
+  if (next !== location.pathname + location.search + location.hash) history.replaceState(history.state, "", next);
   const href = $derived(`${me?.signInUrl ?? `${BASE}/auth/google`}?next=${encodeURIComponent(next)}`);
 
   // The example is most of this page's weight and none of its purpose: the
@@ -27,7 +39,7 @@
     <div class="pitch">
       <h1>Put your trip on the map.</h1>
       <p class="about">Your photos, on the streets where you took them. One link to share it all.</p>
-      {#if me?.error}<p class="trouble" role="alert">{me.error}</p>{/if}
+      {#if trouble}<p class="trouble" role="alert">{trouble}</p>{/if}
       <div class="go">
         {#if me?.google === false}
           <p class="trouble">Google sign-in isn't set up on this server. It expects a sign-in proxy in front of it.</p>

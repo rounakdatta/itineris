@@ -22,19 +22,19 @@ function makePin(group, open) {
   // in the one place on the screen the eye goes first.
   const n = el("span", "n"); ring.append(n);
   root.append(ring);
-  let chip = null;
+  let label = null;
   if (group.name || rating) {
     // A second way to press the same thing, for a hand. The photo has said the
     // name and the stars already, so a keyboard stops once per place, not twice.
-    chip = el("button", "chip", { type: "button", tabIndex: -1 });
-    chip.setAttribute("aria-hidden", "true");
-    if (group.name) chip.append(el("span", "nm", { textContent: group.name }));
-    if (rating) { const b = el("b", "", { textContent: rating }); b.append(el("i", "", { textContent: "★" })); chip.append(b); }
-    root.append(chip);
+    label = el("button", "label", { type: "button", tabIndex: -1 });
+    label.setAttribute("aria-hidden", "true");
+    if (group.name) label.append(el("span", "nm", { textContent: group.name }));
+    if (rating) { const b = el("b", "", { textContent: rating }); b.append(el("i", "", { textContent: "★" })); label.append(b); }
+    root.append(label);
   }
   const go = (e) => { e.stopPropagation(); open(group.first.id); };
-  ring.addEventListener("click", go); chip?.addEventListener("click", go);
-  return { el: root, ring, chip, n, group, sig: sigOf(group) };
+  ring.addEventListener("click", go); label?.addEventListener("click", go);
+  return { el: root, ring, label, n, group, sig: sigOf(group) };
 }
 const sigOf = (group) => group.moments.map((m) => m.id).join(",");
 
@@ -144,9 +144,9 @@ export function pinLayer({ container, mount, open }) {
     const view = container.getBoundingClientRect();
     const live = [];
     for (const [key, p] of pins) {
-      if (!p.chip?.isConnected) continue;
+      if (!p.label?.isConnected) continue;
       const r = p.ring.getBoundingClientRect();
-      live.push({ key, node: p.chip, ring: true, rank: p.chosen ? 2 : 1, weight: p.group.moments.length, at: { x: r.left + r.width / 2, y: r.top + r.height / 2 }, w: p.chip.offsetWidth, h: p.chip.offsetHeight });
+      live.push({ key, node: p.label, ring: true, rank: p.chosen ? 2 : 1, weight: p.group.moments.length, at: { x: r.left + r.width / 2, y: r.top + r.height / 2 }, w: p.label.offsetWidth, h: p.label.offsetHeight });
     }
     for (const [id, t] of tags) {
       if (!t.el.isConnected) continue;

@@ -386,8 +386,8 @@ try {
   const rated = new Set(pub.moments.filter((m) => m.lat != null && m.google?.rating).map(key));
   ok("one story-ring pin per PLACE, none of MapLibre", (await count(gp, ".gpin")) === perPlace.size && (await gp.$(".maplibregl-canvas")) === null, `${await count(gp, ".gpin")} pins for ${perPlace.size} places`);
   const named = new Set(pub.moments.filter((m) => m.lat != null && (m.place || "").trim()).map(key));
-  ok("every named place wears its name on the chip; Google's rating follows where it is known", (await count(gp, ".gpin .chip")) === named.size && (await gp.$$eval(".gpin .chip", (cs) => cs.every((c) => c.querySelector(".nm")?.textContent.length > 0))) && (await gp.$$eval(".gpin .chip", (cs) => cs.filter((c) => /\d\.\d★$/.test(c.textContent)).length)) === rated.size, `${await count(gp, ".gpin .chip")} chips, ${named.size} named, ${rated.size} rated`);
-  ok("...e.g. the Maxwell pin reads its name and rating", (await text(gp, `${pinOf("Maxwell Food Centre")} .chip`)) === "Maxwell Food Centre4.4★", await text(gp, `${pinOf("Maxwell Food Centre")} .chip`));
+  ok("every named place wears its name on the chip; Google's rating follows where it is known", (await count(gp, ".gpin .label")) === named.size && (await gp.$$eval(".gpin .label", (cs) => cs.every((c) => c.querySelector(".nm")?.textContent.length > 0))) && (await gp.$$eval(".gpin .label", (cs) => cs.filter((c) => /\d\.\d★$/.test(c.textContent)).length)) === rated.size, `${await count(gp, ".gpin .label")} chips, ${named.size} named, ${rated.size} rated`);
+  ok("...e.g. the Maxwell pin reads its name and rating", (await text(gp, `${pinOf("Maxwell Food Centre")} .label`)) === "Maxwell Food Centre4.4★", await text(gp, `${pinOf("Maxwell Food Centre")} .label`));
   // No count badge. "How many photos are here" is a number nobody asked for,
   // in the first place the eye lands; the badge is which stop this was, and
   // only when a thread joins them. See "what a pin says about itself" below.
@@ -400,7 +400,7 @@ try {
   // they do, and the map should thin the LABELS out -- never the pins, which
   // are the photos and the thing you tap.
   const overlaps = () => gp.evaluate(() => {
-    const on = [...document.querySelectorAll(".gpin .chip")].filter((c) => !c.classList.contains("crowded")).map((c) => c.getBoundingClientRect());
+    const on = [...document.querySelectorAll(".gpin .label")].filter((c) => !c.classList.contains("crowded")).map((c) => c.getBoundingClientRect());
     let n = 0;
     for (let i = 0; i < on.length; i++) for (let j = i + 1; j < on.length; j++) {
       const a = on[i], b = on[j];
@@ -436,10 +436,10 @@ try {
     await gp.evaluate(() => {
       // Grazed at one end is allowed -- the name ellipsizes anyway; what is
       // not allowed is a neighbour's photo eating a readable chunk of it.
-      const on = [...document.querySelectorAll(".gpin")].filter((g) => g.querySelector(".chip:not(.crowded)"));
+      const on = [...document.querySelectorAll(".gpin")].filter((g) => g.querySelector(".label:not(.crowded)"));
       const rings = [...document.querySelectorAll(".gpin .ring")];
       return on.every((g) => {
-        const c = g.querySelector(".chip").getBoundingClientRect();
+        const c = g.querySelector(".label").getBoundingClientRect();
         return rings.filter((r) => !g.contains(r)).every((r) => {
           const b = r.getBoundingClientRect();
           const w = Math.min(c.right, b.right) - Math.max(c.left, b.left);
@@ -451,7 +451,7 @@ try {
   ok("...and no label hangs off the edge of the map",
     await gp.evaluate(() => {
       const v = document.querySelector('.map[data-engine="google"]').getBoundingClientRect();
-      return [...document.querySelectorAll(".gpin .chip")].filter((c) => !c.classList.contains("crowded"))
+      return [...document.querySelectorAll(".gpin .label")].filter((c) => !c.classList.contains("crowded"))
         .every((c) => { const r = c.getBoundingClientRect(); return r.left >= v.left - 1 && r.right <= v.right + 1; });
     }));
   await shot(gp, `${SHOTS}/19b-google-crowded.png`);
@@ -479,7 +479,7 @@ try {
   ok("...against the right pins, in the order the places were reached",
     await gp.evaluate((want) => {
       const byOrder = [...document.querySelectorAll(".gpin")]
-        .map((g) => ({ n: +g.querySelector(".ring .n").textContent.trim(), name: g.querySelector(".chip .nm")?.textContent ?? "" }))
+        .map((g) => ({ n: +g.querySelector(".ring .n").textContent.trim(), name: g.querySelector(".label .nm")?.textContent ?? "" }))
         .filter((x) => x.n > 0).sort((a, z) => a.n - z.n).map((x) => x.name);
       // Only the named ones can be checked by name; the rest just have to be numbered.
       return want.filter(Boolean).every((name, i) => !name || byOrder[i] === undefined || byOrder.includes(name));
@@ -521,7 +521,7 @@ try {
   // somebody is looking for, a distance is a nicety.
   const crowdOrder = await gp.evaluate(() => {
     const vis = (s) => [...document.querySelectorAll(s)].filter((e) => !e.classList.contains("crowded")).length;
-    return { names: vis(".gpin .chip"), legs: vis(".leg"), allLegs: document.querySelectorAll(".leg").length };
+    return { names: vis(".gpin .label"), legs: vis(".leg"), allLegs: document.querySelectorAll(".leg").length };
   });
   ok("distances give way before place names do", crowdOrder.legs <= crowdOrder.allLegs, JSON.stringify(crowdOrder));
 
@@ -557,12 +557,12 @@ try {
   ok("that ring has gone quiet: seen on this device", await gp.$eval(`${pinOf("Maxwell Food Centre")} .ring`, (r) => r.classList.contains("seen")));
   ok("the others are still bright", (await count(gp, ".gpin .ring.seen")) === 1);
   // The chip (name + rating) opens the story too: what Google says is on the pin and in the story header, no card.
-  await (await gp.$(`${pinOf("Lau Pa Sat")} .chip`)).tap(); await gp.waitForSelector(".story", { timeout: 10000 });
+  await (await gp.$(`${pinOf("Lau Pa Sat")} .label`)).tap(); await gp.waitForSelector(".story", { timeout: 10000 });
   ok("tap the chip: the story opens, no place card", /Lau Pa Sat/.test(await text(gp, ".story header")) && (await text(gp, ".story header .rate")) === "4.3★" && (await gp.$(".place-card")) === null, await text(gp, ".story header"));
   await gp.keyboard.press("Escape"); await sleep(400);
   ok("...and that pin is the dark, chosen one", await gp.$eval(pinOf("Lau Pa Sat"), (el) => el.classList.contains("on")));
   await settle(gp); await shot(gp, `${SHOTS}/06-google-maps.png`);
-  await (await gp.$(`${pinOf("Lau Pa Sat")} .chip`)).tap(); await gp.waitForSelector(".story", { timeout: 10000 });
+  await (await gp.$(`${pinOf("Lau Pa Sat")} .label`)).tap(); await gp.waitForSelector(".story", { timeout: 10000 });
   ok("a second tap on the chip opens the story too", /Lau Pa Sat/.test(await text(gp, ".story header")));
   await gp.keyboard.press("Escape"); await sleep(300);
   await gctx.close();

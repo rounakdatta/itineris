@@ -36,13 +36,20 @@ jobs:
       - name: Component tests
         run: npm test
 
-      - name: ffmpeg for the video path of the harness
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg > /dev/null
+      # ffmpeg for the video path, nginx because the site's own config is half
+      # of what a shared link says about itself.
+      - name: ffmpeg and nginx for the harnesses
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg nginx > /dev/null
 
       - name: Server harness
         run: |
           npm run build:admin
           npm run test:server
+
+      - name: Link previews
+        run: |
+          npm run build
+          npm run test:previews
 
       - name: Install Helm
         uses: azure/setup-helm@v4

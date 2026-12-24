@@ -8,6 +8,8 @@ import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Store, token, TOKEN_RE, hopsOf } from "./store.js";
 import { ingestMedia, backfillMedium, MEDIUM } from "./ingest.js";
+import { CardQueue, drawCard } from "./card.js";
+import { escapeHtml } from "./preview.js";
 import { isLocalIso } from "./time.js";
 import { isGoogleMapsUrl, resolveMapsLink } from "./links.js";
 import { lookupPlace, needsLookup, searchPlaces, fetchPlaceDetails, isStale, isPlaceId } from "./places.js";
@@ -59,7 +61,7 @@ const placesStatus = { configured: !!PLACES_KEY, lastError: null, lastRunAt: nul
 // this project on purpose -- Google's own refusal of it says to use Routes.
 const walksStatus = { configured: !!PLACES_KEY, lastError: null, lastRunAt: null, lookedUp: 0 };
 
-const store = new Store(DATA_DIR);
+const store = new Store(DATA_DIR, { cards: (done) => new CardQueue({ draw: (plan) => drawCard(plan, DATA_DIR), done }) });
 const app = new Hono();
 
 // Probe target: kubelet reaches the pod directly, so this must not need identity.
@@ -100,20 +102,33 @@ app.get(`${BASE}/auth/google`, (c) => {
 
 app.get(`${BASE}/auth/callback`, async (c) => {
   if (!GOOGLE) return c.text("Google sign-in is not configured on this server\n", 503);
-  const fail = (msg, code = 400) => c.html(signInError(msg), code);
   const pending = readSession(getCookie(c, "itineris_oauth"), SESSION_SECRET);
   deleteCookie(c, "itineris_oauth", { path: "/" });
-  if (c.req.query("error")) return fail(`Google said: ${c.req.query("error")}`);
-  if (!pending) return fail("That sign-in took too long. Please try again.");
-  if (c.req.query("state") !== pending.state) return fail("That sign-in did not come from here. Please try again.");
+  // Whatever went wrong, they go back to the page they pressed the button on,
+  // which says so in its own words and has the button to try again. The address
+  // carries one of two words and never a sentence: anybody can write a link,
+  // and this page should not say what it tells it to. Why is for the log.
+  const back = (trouble, why) => {
+    if (why) console.error(`sign-in: ${why}`);
+    const next = safeNext(pending?.next, `${BASE}/`);
+    const to = new URL(next.startsWith(`${BASE}/`) ? next : `${BASE}/`, "http://here");
+    if (trouble) to.searchParams.set("trouble", trouble);
+    return c.redirect(to.pathname + to.search + to.hash);
+  };
+  const refused = c.req.query("error");
+  // They pressed Cancel at Google. They know.
+  if (refused === "access_denied") return back();
+  if (refused) return back("again", `Google said ${String(refused).slice(0, 80)}`);
+  if (!pending) return back("again", "no pending sign-in, or it took longer than ten minutes");
+  if (c.req.query("state") !== pending.state) return back("again", "the state did not match");
   const code = c.req.query("code");
-  if (!code) return fail("Google did not send a code back.");
+  if (!code) return back("again", "Google sent no code back");
   let user;
   try {
     const tokens = await exchangeCode({ code, clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, redirectUri: redirectUriFor(c.req, PUBLIC_URL, `${BASE}/auth/callback`), endpoint: TOKEN_ENDPOINT });
     user = readIdToken(tokens.id_token, { clientId: CLIENT_ID });
-  } catch (e) { return fail(e.message, 502); }
-  if (!isAllowed(user.email)) return c.html(signInError(`${user.email} is not on this server's guest list.`), 403);
+  } catch (e) { return back("again", e.message); }
+  if (!isAllowed(user.email)) return back("guest");
   setCookie(c, SESSION_COOKIE, signSession(newSession(user), SESSION_SECRET), cookieOpts(c));
   await libraryFor({ email: user.email, uid: uidFor(user.email) });
   return c.redirect(safeNext(pending.next, `${BASE}/`));
@@ -123,10 +138,6 @@ app.post(`${BASE}/auth/signout`, (c) => {
   deleteCookie(c, SESSION_COOKIE, { path: "/" });
   return c.json({ signedOut: true });
 });
-
-const signInError = (msg) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>itineris · sign in</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0d10;color:#e8eaed;font:15px/1.6 system-ui,sans-serif;padding:24px}
-.c{max-width:26em;text-align:center}a{color:#7aa2f7}</style><div class=c><h1>Couldn't sign you in</h1><p>${String(msg).replace(/[<&]/g, (ch) => (ch === "<" ? "&lt;" : "&amp;"))}</p><p><a href="${BASE}/">Try again</a></p></div>`;
 
 // ---- everything below is one person's own journal ---------------------------
 // `me` answers without a session so the app can render a sign-in screen.
@@ -355,7 +366,10 @@ function enrichPlaces(lib, filter = () => true) {
       // A pinned photo without a name or spot of its own takes Google's.
       const fill = g.placeId && m.placeId ? { ...(!(m.place ?? "").trim() && g.name ? { place: g.name } : {}), ...(!Number.isFinite(m.lat) && Number.isFinite(g.lat) ? { lat: g.lat, lng: g.lng } : {}) } : {};
       const { lat: _l, lng: _g, address: _a, ...google } = g;
-      await lib.updateMoments((ms) => ms.map((x) => (x.id === m.id ? { ...x, ...fill, google } : x)));
+      // Only onto the place that was asked about. Renamed or moved while Google
+      // was answering, it would wear the old place's stars, and look answered.
+      const same = (x) => ["place", "lat", "lng", "placeId"].every((k) => (x[k] ?? null) === (m[k] ?? null));
+      await lib.updateMoments((ms) => ms.map((x) => (x.id === m.id && same(x) ? { ...x, ...fill, google } : x)));
       n++; if (!(m.placeId && all.some((x) => x.id !== m.id && x.google?.placeId === m.placeId))) placesStatus.lookedUp++;
       await new Promise((r) => setTimeout(r, 150));
     }
@@ -565,8 +579,12 @@ app.all("/admin/*", (c) => c.redirect(c.req.path.replace(/^\/admin/, BASE) + (ne
 // The worker script itself must be revalidated on every check or updates lag.
 app.use(`${BASE}/sw.js`, async (c, next) => { await next(); c.res.headers.set("Cache-Control", "no-cache"); });
 app.use(`${BASE}/manifest.webmanifest`, async (c, next) => { await next(); c.res.headers.set("Content-Type", "application/manifest+json"); c.res.headers.set("Cache-Control", "no-cache"); });
+// The page says its own address in the picture it offers a chat, which is the
+// one place an address has to be written out in full.
+const page = async (c) => c.html((await readFile(path.join(UI_DIR, "index.html"), "utf8")).replaceAll("__SITE__", escapeHtml(redirectUriFor(c.req, PUBLIC_URL, ""))));
+app.get(`${BASE}/`, page);
 app.use(`${BASE}/*`, serveStatic({ root: UI_DIR, rewriteRequestPath: (p) => p.replace(new RegExp(`^${BASE}`), "") || "/" }));
-app.get(`${BASE}/*`, async (c) => c.html(await readFile(path.join(UI_DIR, "index.html"), "utf8")));
+app.get(`${BASE}/*`, page);
 app.use("/media/*", serveStatic({ root: DATA_DIR }));
 app.use("/data/*", serveStatic({ root: DATA_DIR }));
 
