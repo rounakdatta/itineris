@@ -145,6 +145,16 @@ describe("no line at all", { timeout: 20_000 }, () => {
     server.fail = {}; await answer("Try again"); await settle(100);
     expect(on("ann").caption).toBe("Kaya toast"); expect(on("up-a.jpg")).toBeTruthy();
   });
+  it("...and it is not the last word on what was done to several of them since", async () => {
+    await start(); server.fail.patch = no();
+    await opened("Ann"); await fireEvent.input(screen.getByLabelText("Add a tag"), { target: { value: "food" } }); await press("Save");
+    await waitFor(() => expect(line()).toMatch(/^The server is not answering\./));
+    server.fail = {};                              // back, and the queue has not noticed yet
+    await press("Select"); await fireEvent.click(cell("Ann")); await fireEvent.click(cell("Bea"));
+    await press("Tag"); await fireEvent.input(screen.getByLabelText("Tag to add"), { target: { value: "night" } }); await press("Add tag");
+    await waitFor(() => expect(on("bea").tags).toEqual(["night"])); await settle();
+    expect(on("ann").tags).toEqual(["food", "night"]);
+  });
   it("...even if the page is closed in between", async () => {
     await start(); await opened("Ann");
     server.fail.patch = no();

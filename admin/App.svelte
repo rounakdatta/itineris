@@ -193,6 +193,7 @@
   async function placeSelectionAtShared() {
     if (shared?.status !== "ready" || !selection.size) return;
     try {
+      await edits.flush();
       await api.bulk([...selection], { lat: shared.lat, lng: shared.lng, ...(shared.name ? { place: shared.name } : {}), mapsUrl: shared.mapsUrl, ...(shared.placeId ? { placeId: shared.placeId } : {}) });
       await refresh(); exitSelect();
     } catch (e) { error = e.message; }
@@ -236,7 +237,7 @@
   }
   async function intoGallery(g) {
     const ids = fresh.filter(alone).map((m) => m.id);
-    try { await bring(ids.length ? await api.patchGallery(g.id, { add: ids }) : g, false); }
+    try { await edits.flush(); await bring(ids.length ? await api.patchGallery(g.id, { add: ids }) : g, false); }
     catch (e) { error = e.message; }
   }
   function seenOff() { freshIds = []; already = 0; made = null; }
@@ -430,7 +431,7 @@
   </main>
 
   {#if selectMode && selection.size}
-    <BulkBar {chosen} neighbours={chosen.length ? around(moments, chosen[0]) : {}} {galleries} {suggestions} {known} {placesEnabled} onChange={refresh} onExit={exitSelect} />
+    <BulkBar {chosen} neighbours={chosen.length ? around(moments, chosen[0]) : {}} {galleries} {suggestions} {known} {placesEnabled} settle={() => edits.flush()} onChange={refresh} onExit={exitSelect} />
   {/if}
 </div>
 

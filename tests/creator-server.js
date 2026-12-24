@@ -51,7 +51,11 @@ export const fakeApi = (m) => ({ ...m, api: { ...m.api,
     await held("createGallery"); return answer;
   }),
   patchGallery: vi.fn(async (id, body) => { may("patchGallery"); const g = into(id, body); await held("patchGallery"); return g; }),
-  bulk: vi.fn(async (ids, body) => { may("bulk"); for (const x of server.moments) if (ids.includes(x.id)) Object.assign(x, body); return { updated: ids.length }; }),
+  bulk: vi.fn(async (ids, { addTags = [], removeTags = [], ...body }) => {
+    may("bulk");
+    for (const x of server.moments) if (ids.includes(x.id)) Object.assign(x, body, { tags: [...new Set([...x.tags, ...addTags])].filter((t) => !removeTags.includes(t)) });
+    return { updated: ids.length };
+  }),
   patch: vi.fn(async (id, body) => {
     const said = plain(body); await held("patch"); may("patch");
     const x = find(id); if ("place" in said || "lat" in said) delete x.google;

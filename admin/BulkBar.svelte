@@ -8,7 +8,9 @@
   import GalleryForm from "./GalleryForm.svelte";
   import GalleryLink from "./GalleryLink.svelte";
 
-  let { chosen = [], neighbours = {}, galleries = [], suggestions = [], known = [], placesEnabled = false, onChange, onExit } = $props();
+  // `settle`: what has been said about them one by one goes up first. Sent after
+  // this, it would be the last word.
+  let { chosen = [], neighbours = {}, galleries = [], suggestions = [], known = [], placesEnabled = false, settle, onChange, onExit } = $props();
   let busy = $state(false);
   let error = $state(null);
   let mode = $state(null);      // null | "gallery" | "tag" | "place" | "delete"
@@ -34,7 +36,7 @@
   function show(m) { mode = mode === m ? null : m; error = null; naming = m === "gallery" && !galleries.length; made = null; tag = ""; lat = lng = place = ""; mapsUrl = placeId = null; }
   async function run(fn) {
     busy = true; error = null;
-    try { await fn(); await onChange?.(); return true; }
+    try { await settle?.(); await fn(); await onChange?.(); return true; }
     catch (e) { error = e.message; return false; }
     finally { busy = false; }
   }

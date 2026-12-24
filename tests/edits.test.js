@@ -92,6 +92,17 @@ describe("words on their way to the server", () => {
     expect(e.said).toEqual({});
   });
 
+  it("whoever has to go after them can wait for them, started or not", async () => {
+    const first = gate(); api.patch.mockImplementation(async () => { await first.until; return {}; });
+    const e = make(); let done = false;
+    e.say("a", { place: "Rome" }); e.say("b", { place: "Naples" });
+    const all = e.flush().then(() => (done = true));
+    await new Promise((r) => setTimeout(r, 20)); expect(done).toBe(false);
+    first.open(); await all;
+    expect(api.patch.mock.calls.map(([id]) => id)).toEqual(["a", "b"]); expect(e.said).toEqual({});
+    await e.flush();                             // nothing to say is no wait at all
+  });
+
   it("a tab left open does not say old words again", async () => {
     // Both heard "Rome" while the server was away. One of them has it heard, and
     // then changed; the other wakes up a minute later with "Rome" still in hand.

@@ -25,6 +25,7 @@ export class Edits {
     this.refused = new Map(); // photo id -> why it will not do
     this.attempts = 0;
     this.busy = false;
+    this.current = null;      // the round being sent, for whoever has to wait for it
     this.timer = null;
     this.onHeard = null;      // (id, part, the photo as the server has it | null) => void
     this.listeners = new Set();
@@ -72,9 +73,14 @@ export class Edits {
   // The button. Also how "I have signed in again" is said.
   retryNow() { this.blocked = false; this.refused.clear(); this.emit(); return this.flush(); }
 
-  async flush() {
-    if (this.busy || this.blocked || !this.key || !this.online()) return;
+  // Done when everything said so far has been heard, or has been tried.
+  flush() {
+    if (this.busy) return this.current;
+    if (this.blocked || !this.key || !this.online()) return Promise.resolve();
     this.busy = true; clearTimeout(this.timer);
+    return (this.current = this.#round());
+  }
+  async #round() {
     const later = new Set();
     for (let id; (id = Object.keys(this.#read()).find((x) => !this.refused.has(x) && !later.has(x)));) {
       try { await this.#send(id); }
