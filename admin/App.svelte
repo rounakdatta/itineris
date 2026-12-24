@@ -4,6 +4,8 @@
   import { api, galleryUrl, stillUrl } from "./lib/api.js";
   import { TAG_COLOR } from "../src/lib/data.js";
   import { Outbox as OutboxQueue, metaToSend } from "./lib/outbox.js";
+  import { Edits } from "./lib/edits.js";
+  import { over, some } from "./lib/said.js";
   import { exifToIso } from "./lib/exif.js";
   import { around, between, byTime, wallOrder } from "./lib/wall.js";
   import { extractMapsUrl } from "../server/links.js";
@@ -22,7 +24,7 @@
   import SignIn from "./SignIn.svelte";
 
   let me = $state(null);
-  let moments = $state([]);
+  let library = $state.raw([]);        // the photos, as the server last told it
   let tracks = $state([]);
   let galleries = $state([]);
   let error = $state(null);
@@ -38,6 +40,12 @@
   let queue = $state({ items: [], blocked: false, flushing: false, online: true, ready: false, reading: 0 });
   let online = $state(typeof navigator === "undefined" ? true : navigator.onLine !== false);
 
+  // What is said about a photo counts at once, here. The server hears of it as
+  // soon as it can.
+  const edits = new Edits({ api });
+  let unsaid = $state.raw(edits.snapshot());
+  const moments = $derived(some(unsaid.said) ? library.map((m) => over(m, unsaid.said[m.id])).sort(byTime) : library);
+
   // What this sitting has brought in, until somebody has said where it goes.
   let freshIds = $state([]);
   let already = $state(0);
@@ -46,7 +54,7 @@
 
   const suggestions = $derived([...new Set([...Object.keys(TAG_COLOR), ...moments.flatMap((m) => m.tags)])].sort());
   const alone = (m) => m.galleries.length === 0;
-  const unplaced = (m) => m.lat === null || m.lng === null;
+  const unplaced = (m) => !Number.isFinite(m.lat) || !Number.isFinite(m.lng);
   const FILTERS = { all: () => true, private: alone, untagged: (m) => m.tags.length === 0, unplaced };
   const count = $derived({ private: moments.filter(alone).length, untagged: moments.filter(FILTERS.untagged).length, unplaced: moments.filter(unplaced).length });
   const currentGallery = $derived(galleries.find((g) => g.id === filter) ?? null);
@@ -60,46 +68,52 @@
   const guided = $derived(fresh.length > 0 || !!made || already > 0 || queue.items.length > 0 || queue.reading > 0 || (loaded && !galleries.length));
 
   // ---- the open photo -------------------------------------------------------
-  let editingId = $state(null);
-  let editingFrom = $state("wall");    // wall | fresh: whose neighbours it steps through
-  let pendingEditId = $state(null);
-  const editing = $derived(moments.find((m) => m.id === editingId) ?? null);
-  const pendingItem = $derived(queue.items.find((i) => i.id === pendingEditId) ?? null);
-  let pendingUrl = $state(null);
-  // Depends only on pendingItem; the URL it creates is revoked by the cleanup.
-  $effect(() => {
-    const blob = pendingItem?.thumb ?? pendingItem?.file ?? null;
-    const url = blob && typeof URL.createObjectURL === "function" ? URL.createObjectURL(blob) : null;
-    pendingUrl = url;
-    return () => { if (url) URL.revokeObjectURL(url); };
+  // It is one sheet from opening to closing (`key`), whatever becomes of the
+  // photo under it: landing gives it another id, and a read of the library may
+  // not have it yet. Either used to take the sheet away, with the words in it.
+  let opened = $state.raw(null);       // { key, id, from: "wall" | "new", seen }
+  let openings = 0;
+  // One that has not gone up yet, dressed as one that has.
+  const dress = (it) => ({
+    ...it.meta, id: it.id, pending: true, filename: it.name, blob: it.thumb,
+    t: it.meta.t ?? exifToIso(it.exif, it.createdAt), tz: it.meta.timeEdited ? "manual" : it.exif?.offset ? "exif" : "unknown",
+    media: { src: "", type: (it.type ?? "").startsWith("video/") ? "video" : "photo", w: 0, h: 0 },
   });
-  // A queued photo dressed as a moment so the same editor works on it.
-  const pendingMoment = $derived(pendingItem && {
-    id: pendingItem.id, pending: true, filename: pendingItem.name,
-    t: pendingItem.meta.t ?? exifToIso(pendingItem.exif, pendingItem.createdAt), tz: pendingItem.meta.timeEdited ? "manual" : pendingItem.exif?.offset ? "exif" : "unknown",
-    lat: pendingItem.meta.lat ?? null, lng: pendingItem.meta.lng ?? null, mapsUrl: pendingItem.meta.mapsUrl ?? null, placeId: pendingItem.meta.placeId ?? null,
-    place: pendingItem.meta.place ?? "", caption: pendingItem.meta.caption ?? "", captions: pendingItem.meta.captions ?? [], tags: pendingItem.meta.tags ?? [], galleries: pendingItem.meta.galleries ?? [],
-    locEdited: pendingItem.meta.locEdited, timeEdited: pendingItem.meta.timeEdited,
-    media: { src: pendingUrl ?? "", type: (pendingItem.type ?? "").startsWith("video/") ? "video" : "photo", w: 0, h: 0 },
-  });
-  // Previous and next go the way the eye does along the wall.
+  const waiting = (id) => queue.items.find((i) => i.id === id);
+  const find = (id) => moments.find((m) => m.id === id) ?? (waiting(id) ? dress(waiting(id)) : null);
+  const subject = $derived(opened && (find(opened.id) ?? opened.seen));
+  const open = (id, from) => { opened = { key: ++openings, id, from, seen: find(id) }; };
+  const closeSheet = () => { opened = null; };
+  // Still on its way up or here already, it is said the same way.
+  function keep(id, said) {
+    if (waiting(id)) outbox.say((it) => it.id === id && said).catch((e) => (error = e.message));
+    else edits.say(id, said);
+  }
+  async function drop(id) {
+    if (waiting(id)) await outbox.remove(id);
+    else {
+      await api.remove(id);
+      since.set(id, asked); library = library.filter((m) => m.id !== id);
+      selection.delete(id); edits.forget(id); readSoon();
+    }
+    if (opened?.id === id) closeSheet();
+  }
+  // Previous and next go the way the eye does: along the wall, or along what has
+  // just been added, whether or not it has gone up yet.
   const steps = $derived.by(() => {
-    if (!editing) return null;
-    const lane = editingFrom === "fresh" ? fresh : wallOrder(shown);
-    const i = lane.findIndex((m) => m.id === editing.id);
-    return i < 0 ? null : { prev: lane[i - 1]?.id ?? null, next: lane[i + 1]?.id ?? null, at: i + 1, of: lane.length };
+    if (!opened) return null;
+    const lane = (opened.from === "new" ? [...fresh, ...queue.items] : wallOrder(shown)).map((m) => m.id);
+    const i = lane.indexOf(opened.id);
+    return i < 0 ? null : { prev: lane[i - 1] ?? null, next: lane[i + 1] ?? null, at: i + 1, of: lane.length };
   });
-  $effect(() => {
-    if (!steps || typeof Image === "undefined") return;
-    for (const id of [steps.next, steps.prev]) { const m = moments.find((x) => x.id === id); if (m) new Image().src = stillUrl(m.media); }
-  });
+  const beside = $derived([steps?.next, steps?.prev].map((id) => moments.find((m) => m.id === id)).filter(Boolean).map((m) => stillUrl(m.media)).join(" "));
+  $effect(() => { if (beside && typeof Image !== "undefined") for (const url of beside.split(" ")) new Image().src = url; });
   // Whose place it could borrow, on its way up or here already.
-  const neighbours = $derived(editing || pendingMoment ? around(moments, editing ?? pendingMoment) : { prev: null, next: null });
-  const closeSheet = () => { editingId = pendingEditId = null; };
+  const neighbours = $derived(subject ? around(moments, subject) : { prev: null, next: null });
   // A phone's back gesture closes the photo, not the app. The editor can refuse
   // once: it has unsaved words in it, and asks.
   let sheet = $state(null);
-  const sheetOpen = $derived(!!editing || !!pendingMoment);
+  const sheetOpen = $derived(!!subject);
   $effect(() => {
     if (!sheetOpen) return;
     const mark = { itinerisSheet: true };
@@ -168,9 +182,9 @@
   }
   // One spot for all of these, wherever they have got to. A name somebody has
   // already written stays.
-  async function placeThese({ items = [], moments: ms = [] }, p) {
+  async function placeThese(ms, p) {
     const spot = { lat: p.lat, lng: p.lng, mapsUrl: p.mapsUrl ?? null, placeId: p.placeId ?? null };
-    for (const it of items) await outbox.updateMeta(it.id, { ...spot, locEdited: true, ...(p.name && !it.meta?.place ? { place: p.name } : {}) });
+    await outbox.say(({ meta }) => unplaced(meta) && { spot, ...(p.name && !meta.place ? { place: p.name } : {}) });
     const named = ms.filter((m) => m.place?.trim()).map((m) => m.id), bare = ms.filter((m) => !m.place?.trim()).map((m) => m.id);
     if (bare.length) await api.bulk(bare, { ...spot, ...(p.name ? { place: p.name } : {}) });
     if (named.length) await api.bulk(named, spot);
@@ -188,82 +202,119 @@
   async function add(files) {
     error = null;
     if (tab !== "photos") switchTab("photos");
+    // Added from halfway down the wall, they turned up where nobody was looking.
+    globalThis.scrollTo?.(0, 0);
     if (made) seenOff();   // the last batch has gone; this is the next one
     try { await outbox.add(files, { galleries: currentGallery ? [currentGallery.id] : [], location: shared?.status === "ready" ? shared : null }); }
     catch (e) { error = e.message; }
   }
-  function arrived(res, item, late) {
-    const into = [...(item.meta?.galleries ?? [])];
-    const now = (res?.created ?? []).map((m) => ({ ...m, tags: m.tags ?? [], galleries: m.galleries ?? into, views: 0 }));
-    const ids = now.map((m) => m.id);
-    moments = [...moments.filter((m) => !ids.includes(m.id)), ...now].sort(byTime);
-    freshIds = [...freshIds, ...ids];
-    already += res?.duplicates?.length ?? 0;
-    if (late) for (const id of ids) catchUp(id, item);
+  function arrived(res, item, unheard) {
+    const landed = res.created ?? [], id = landed[0]?.id ?? res.duplicates[0].id;
+    // Taken out of the queue when it was halfway up.
+    if (item.gone) { for (const m of landed) drop(m.id).catch((e) => (error = e.message)); return; }
+    for (const m of landed) since.set(m.id, asked);
+    const seen = subject;
+    library = [...library.filter((m) => !landed.some((x) => x.id === m.id)), ...landed.map((m) => ({ ...m, tags: m.tags ?? [], galleries: item.meta.galleries ?? [], views: 0 }))].sort(byTime);
+    freshIds = [...freshIds, ...landed.map((m) => m.id)];
+    already += res.duplicates?.length ?? 0;
+    if (some(unheard)) edits.say(id, unheard);
+    if (opened?.id === item.id) opened = { ...opened, id, seen };
     readSoon();
-  }
-  // Placed or named while it was on its way up: the server has the older words.
-  async function catchUp(id, item) {
-    const { galleries: into = [], ...rest } = metaToSend(item);
-    try {
-      if (Object.keys(rest).length) await api.patch(id, rest);
-      for (const g of into) await api.patchGallery(g, { add: [id] });
-      readSoon();
-    } catch (e) { error = e.message; }
   }
   // One read of the library for a run of photos, not one each.
   let reading;
   function readSoon() { clearTimeout(reading); reading = setTimeout(refresh, 700); }
 
-  // Into a gallery: what is up already, and what is still on its way.
-  async function bring(gallery, isNew) {
-    for (const it of queue.items) await outbox.updateMeta(it.id, { galleries: [...new Set([...(it.meta?.galleries ?? []), gallery.id])] });
+  // Into a gallery: what was up already is in it. The rest are told where they
+  // are going, and so is what landed while the gallery was being made.
+  function bring(gallery, isNew) {
+    const into = { [gallery.id]: true };
+    outbox.say(({ meta }) => !meta.galleries?.length && { into }).catch((e) => (error = e.message));
+    for (const m of fresh.filter(alone)) if (!gallery.momentIds?.includes(m.id)) edits.say(m.id, { into });
     made = { gallery, isNew };
-    await refresh();
+    return refresh();
   }
   async function intoGallery(g) {
-    try { const ids = fresh.filter(alone).map((m) => m.id); await bring(ids.length ? await api.patchGallery(g.id, { add: ids }) : g, false); }
+    const ids = fresh.filter(alone).map((m) => m.id);
+    try { await bring(ids.length ? await api.patchGallery(g.id, { add: ids }) : g, false); }
     catch (e) { error = e.message; }
   }
   function seenOff() { freshIds = []; already = 0; made = null; }
 
   // ---- the library ----------------------------------------------------------
   let fromCache = $state(false);
+  let unread = $state.raw(null);       // what went wrong with the last read of it
+  // Reads are numbered. An older answer never replaces a newer one, and what has
+  // landed, been saved or been deleted since one was asked for (`since`) is newer
+  // than its answer.
+  let asked = 0, had = 0;
+  const since = new Map();             // photo id -> the last read asked for before it changed
   async function refresh() {
+    const n = ++asked;
     try {
       const { body: lib, fromCache: cached } = await api.libraryWithMeta();
-      moments = lib.moments; tracks = lib.tracks; galleries = lib.galleries;
-      fromCache = cached;
-      error = null;
+      if (n < had) return;
+      fromCache = cached; unread = null;
+      // The copy on this device is for opening the page with. What is on the
+      // page by now is never older than that.
+      if (cached && had) return;
+      had = n;
+      const newer = (m) => since.get(m.id) >= n;
+      library = [...lib.moments.filter((m) => !newer(m)), ...library.filter(newer)].sort(byTime);
+      for (const [id, at] of since) if (at < n) since.delete(id);
+      tracks = lib.tracks; galleries = lib.galleries;
       if (made) made = { ...made, gallery: galleries.find((g) => g.id === made.gallery.id) ?? made.gallery };
-    } catch (e) { error = e.message; }
+    } catch (e) { unread = e; }
     finally { loaded = true; }
+  }
+  // The server has it, and what it answered is newer than any read on its way.
+  function heard(id, part, m) {
+    since.set(id, asked);
+    library = library.map((x) => (x.id !== id ? x : m ? { ...m, galleries: x.galleries, views: x.views } : over(x, part))).sort(byTime);
+    readSoon();
   }
   async function signOut() {
     try { await api.signOut(); } catch { /* the cookie is gone either way */ }
     location.assign("/creator/");
   }
+  let stopEdits;
   async function start() {
     // `me` answers signed out too, so the app can offer a sign-in instead of
     // an error. Nothing else is fetched until there is somebody to fetch for.
     error = null;
-    try { me = await api.me(); if (me.signedIn) await refresh(); }
-    catch (e) { error = e.message; }
+    try { me = await api.me(); } catch (e) { error = e.message; return; }
+    if (!me.signedIn) return;
+    stopEdits = edits.start(me.email);
+    await refresh();
   }
   onMount(() => {
     start();
     takeSharedFromUrl();
     const unsub = outbox.subscribe((snap) => { queue = snap; });
+    edits.subscribe((snap) => { unsaid = snap; });
+    edits.onHeard = heard;
     outbox.onUploaded = arrived;
     outbox.start();
-    const up = () => { online = true; if (fromCache) refresh(); }, down = () => (online = false);
+    const up = () => { online = true; if (fromCache || unread) refresh(); }, down = () => (online = false);
     const key = (e) => { if (e.key === "Escape" && !e.defaultPrevented && selectMode && !sheetOpen) exitSelect(); };
     window.addEventListener("online", up); window.addEventListener("offline", down); window.addEventListener("keydown", key);
-    return () => { unsub(); clearTimeout(reading); window.removeEventListener("online", up); window.removeEventListener("offline", down); window.removeEventListener("keydown", key); };
+    return () => { unsub(); stopEdits?.(); clearTimeout(reading); window.removeEventListener("online", up); window.removeEventListener("offline", down); window.removeEventListener("keydown", key); };
   });
 
-  function onSaved(m) { moments = moments.map((x) => (x.id === m.id ? { ...m, views: x.views } : x)).sort(byTime); readSoon(); }
-  function onDeleted(id) { closeSheet(); moments = moments.filter((x) => x.id !== id); selection.delete(id); readSoon(); }
+  // The line under the tabs is where the page speaks, wherever down the wall
+  // somebody is: one thing at a time, the most pressing first.
+  const signIn = { label: "Sign in", act: () => location.reload() };
+  const word = $derived.by(() => {
+    const kept = some(unsaid.said);
+    if (error) return { ill: true, text: error, label: "Dismiss", act: () => (error = null) };
+    if (unsaid.refused) return { ill: true, text: `What you changed could not be saved: ${unsaid.refused.why}`, label: "Discard it", act: () => edits.forget(unsaid.refused.id) };
+    if (kept && unsaid.blocked) return { text: "Signed out. What you changed is kept on this device.", ...signIn };
+    if (!online) return { text: kept ? "Offline. What you changed is kept on this device, and saved when you are back." : "Offline. This is the copy saved on this device." };
+    if (kept && unsaid.failing) return { text: "The server is not answering. What you changed is kept on this device.", label: "Try again", act: () => { edits.retryNow(); outbox.retryNow(); } };
+    if (unread) return { ill: true, text: unread.message, ...(unread.status === 401 ? signIn : { label: "Try again", act: refresh }) };
+    if (fromCache) return { text: "Saved copy: the server is not answering.", label: "Try again", act: refresh };
+    return null;
+  });
 </script>
 
 {#snippet adder(look, label)}
@@ -287,11 +338,12 @@
       </nav>
       <Account {me} home={!!me.owner && galleries.some((g) => g.home)} onSignOut={signOut} />
     </div>
-    {#if !online || fromCache}<p class="state" role="status">{online ? "Saved copy: the server is not answering." : "Offline. This is the copy saved on this device."}</p>{/if}
+    {#if word}
+      <div class="state" class:ill={word.ill}><p role={word.ill ? "alert" : "status"}>{word.text}</p>{#if word.label}<button class="link" onclick={word.act}>{word.label}</button>{/if}</div>
+    {/if}
   </header>
 
   <main>
-    {#if error}<p class="trouble" role="alert">{error}</p>{/if}
     {#if me.places?.lastError}<p class="trouble" role="alert">Google Places lookups are failing (ratings on the map): {me.places.lastError}</p>{/if}
     <!-- A gallery that asked for the walk and got no distances should say why,
          here, rather than leaving somebody to wonder whether they ticked it. -->
@@ -320,9 +372,10 @@
         </section>
       {/if}
 
-      {#if !moments.length && !queue.items.length && !queue.reading}
+      {#if !moments.length && !queue.items.length && !queue.reading && !unread}
         <!-- An empty LIBRARY is an invitation. (An empty filter, further down,
-             is somebody's question that came back blank.) -->
+             is somebody's question that came back blank, and one that could not
+             be read is not empty.) -->
         <FirstRun>{@render adder("sign", shared?.status === "ready" ? `Add photos at “${shared.name || "this place"}”` : "Choose photos")}</FirstRun>
       {:else}
         <div class="tools">
@@ -363,12 +416,12 @@
         {/if}
 
         <Arrivals {outbox} {queue} {fresh} waiting={galleries.length ? [] : moments} {already} {galleries} {made} {known} {placesEnabled}
-          onEdit={(id) => (pendingEditId = id)} onOpen={(id) => { editingFrom = "fresh"; editingId = id; }}
+          onOpen={(id) => open(id, "new")}
           onPlace={placeThese} onMade={(g) => bring(g, true)} onInto={intoGallery} onDone={seenOff} />
 
         {#if shown.length}
-          <MomentList moments={shown} selectedId={editingId} {selectMode} {selection} alone={markAlone}
-            onOpen={(id) => { editingFrom = "wall"; editingId = id; }} onPick={pick} onPickDay={pickDay} />
+          <MomentList moments={shown} selectedId={opened?.id} {selectMode} {selection} alone={markAlone}
+            onOpen={(id) => open(id, "wall")} onPick={pick} onPickDay={pickDay} />
         {:else if moments.length}
           <p class="nothing">{filter === "unplaced" ? "Every photo is on the map." : filter === "untagged" ? "Every photo has a tag." : currentGallery ? "Nothing in this gallery yet." : "Nothing here."} <button class="link" onclick={() => { exitSelect(); filter = "all"; }}>Show all {moments.length} photos</button></p>
         {/if}
@@ -381,16 +434,10 @@
   {/if}
 </div>
 
-{#if editing}
-  {#key editing.id}
-    <MomentEditor bind:this={sheet} moment={editing} {galleries} {suggestions} {neighbours} {steps} {known} {placesEnabled} {onSaved} {onDeleted} onStep={(id) => (editingId = id)} onClose={closeSheet} />
-  {/key}
-{:else if pendingMoment}
-  {#key pendingMoment.id}
-    <MomentEditor bind:this={sheet} moment={pendingMoment} pending {galleries} {suggestions} {neighbours} {known} {placesEnabled}
-      onSaveLocal={async (meta) => { await outbox.updateMeta(pendingMoment.id, meta); closeSheet(); }}
-      onDeleted={async (id) => { await outbox.remove(id); closeSheet(); }}
-      onClose={closeSheet} />
+{#if subject}
+  {#key opened.key}
+    <MomentEditor bind:this={sheet} moment={subject} pending={!!subject.pending} {galleries} {suggestions} {neighbours} {steps} {known} {placesEnabled}
+      onSave={(said) => keep(opened.id, said)} onDelete={() => drop(opened.id)} onGoogle={(m) => heard(m.id, null, m)} onStep={(id) => open(id, opened.from)} onClose={closeSheet} />
   {/key}
 {/if}
 {/if}
@@ -411,7 +458,10 @@
   .tabs [aria-current] { color: var(--ink); font-weight: 800; }
   .tabs [aria-current]::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: -1px; height: 3px; background: var(--ink); }
   .n { margin-left: 6px; color: var(--ink-2); font-weight: 500; font-size: 16px; font-variant-numeric: lining-nums tabular-nums; }
-  .state { margin: 0; padding: 7px var(--side); border-top: 1px solid var(--rule); background: var(--paper-2); font-size: 16px; font-weight: 700; text-align: center; }
+  .state { display: flex; align-items: center; justify-content: center; gap: 6px 14px; padding: 7px var(--side); border-top: 1px solid var(--rule); background: var(--paper-2); font-size: 16px; line-height: 1.25; }
+  .state p { margin: 0; font-weight: 700; text-wrap: balance; }
+  .state .link { min-height: 30px; white-space: nowrap; }
+  .ill p { color: var(--alarm); }
 
   main { max-width: var(--page); margin: 0 auto; padding: 0 var(--side) 110px; }
   main > .trouble { padding-top: 16px; }

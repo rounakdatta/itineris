@@ -6,40 +6,13 @@ import { IDBFactory } from "fake-indexeddb";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor, fireEvent, within, configure } from "@testing-library/svelte";
 
-// A library that behaves: what goes up, is named or is placed is there on the
-// next read, as it is on the real one.
-const server = vi.hoisted(() => ({ moments: [], galleries: [], tracks: [], hold: null }));
-vi.mock("../admin/lib/api.js", async (orig) => {
-  const m = await orig();
-  const read = () => structuredClone({ tracks: server.tracks,
-    moments: server.moments.map((x) => ({ ...x, galleries: server.galleries.filter((g) => g.momentIds.includes(x.id)).map((g) => g.id) })),
-    galleries: server.galleries.map((g) => ({ ...g, count: g.momentIds.length })) });
-  const into = (id, { add = [], remove = [], ...rest }) => { const g = server.galleries.find((x) => x.id === id); Object.assign(g, rest); g.momentIds = [...new Set([...g.momentIds, ...add])].filter((x) => !remove.includes(x)); return structuredClone(g); };
-  return { ...m, api: { ...m.api,
-    me: vi.fn(async () => ({ signedIn: true, google: true, email: "t@example.com", name: "T Example", owner: true })),
-    resolveLink: vi.fn(async () => ({ name: "Zahrat Lebnan", lat: 24.471235, lng: 54.371235, cid: "5", mapsUrl: "https://maps.google.com/?cid=5" })),
-    libraryWithMeta: vi.fn(async () => ({ fromCache: false, body: read() })),
-    uploadOne: vi.fn(async (item) => {
-      if (server.hold?.name === item.name) await server.hold.until;
-      const { galleries = [], ...said } = item.metaForServer;
-      const made = { t: `2026-03-14T1${server.moments.length}:00:00+08:00`, lat: null, lng: null, place: "", caption: "", tags: [], media: { src: `media/${item.name}`, w: 3, h: 4 }, filename: item.name, ...said, id: `up-${item.name}` };
-      server.moments.push(made);
-      for (const g of galleries) into(g, { add: [made.id] });
-      return { created: [structuredClone(made)], duplicates: [], errors: [] };
-    }),
-    createGallery: vi.fn(async ({ momentIds = [], ...b }) => { const g = { trackCount: 0, trackIds: [], ...b, id: `g${server.galleries.length + 1}`, momentIds }; server.galleries.push(g); return structuredClone(g); }),
-    patchGallery: vi.fn(async (id, body) => into(id, body)),
-    bulk: vi.fn(async (ids, body) => { for (const x of server.moments) if (ids.includes(x.id)) Object.assign(x, body); return { updated: ids.length }; }),
-    patch: vi.fn(async (id, body) => Object.assign(server.moments.find((x) => x.id === id), body)),
-  } };
-});
-vi.mock("../admin/lib/exif.js", async (orig) => ({ ...(await orig()), readExif: vi.fn(async () => ({})) }));
+vi.mock("../admin/lib/api.js", async (orig) => (await import("./creator-server.js")).fakeApi(await orig()));
+vi.mock("../admin/lib/exif.js", async (orig) => (await import("./creator-server.js")).fakeExif(await orig()));
 vi.mock("../admin/lib/thumbs.js", () => ({ makeThumb: vi.fn(async () => null) }));
 import { api } from "../admin/lib/api.js";
+import { gallery, gate, no, photo, reset, server } from "./creator-server.js";
 import App from "../admin/App.svelte";
 
-const photo = (id, o = {}) => ({ id, t: "2026-03-14T08:40:00+08:00", lat: null, lng: null, place: "", caption: "", tags: [], media: { src: `media/${id}.webp`, thumb: `media/${id}-t.webp`, w: 3, h: 4 }, ...o });
-const gallery = (id, title, momentIds = [], o = {}) => ({ id, title, home: false, trackCount: 0, trackIds: [], momentIds, ...o });
 const cells = () => screen.queryAllByLabelText(/^\d\d:\d\d /);
 const press = (name) => fireEvent.click(screen.getByRole("button", { name }));
 const choose = (...names) => {
@@ -52,8 +25,8 @@ const choose = (...names) => {
 configure({ asyncUtilTimeout: 6000 });
 beforeEach(() => {
   vi.clearAllMocks();
-  globalThis.indexedDB = new IDBFactory();                 // the queue is on the device, and would outlive a test
-  Object.assign(server, { moments: [], galleries: [], tracks: [], hold: null });
+  globalThis.indexedDB = new IDBFactory(); localStorage.clear();   // what is on the device would outlive a test
+  reset();
   history.replaceState(null, "", "/creator/");
 });
 
@@ -72,11 +45,20 @@ describe("admin App", { timeout: 15_000 }, () => {
   });
   it("a server that does not answer is said plainly, with a way to try again", async () => {
     // It was the browser's "Failed to fetch" in red on a blank page, for good.
-    api.me.mockImplementationOnce(async () => { throw new Error("the server is not answering"); });
+    api.me.mockImplementationOnce(async () => { throw no(); });
     render(App);
-    expect(await screen.findByRole("alert")).toHaveTextContent("the server is not answering");
+    expect(await screen.findByRole("alert")).toHaveTextContent("The server is not answering.");
     await press("Try again");
     expect(await screen.findByText("Start with a few photos")).toBeInTheDocument();
+  });
+  it("...and a library that could not be read is not taken for an empty one", async () => {
+    server.moments = [photo("m1")]; server.galleries = [gallery("g1", "Home", ["m1"])]; server.fail.library = no();
+    render(App);
+    expect(await screen.findByRole("alert")).toHaveTextContent("The server is not answering.");
+    expect(screen.queryByText("Start with a few photos")).toBeNull();
+    server.fail = {}; await press("Try again");
+    await waitFor(() => expect(cells()).toHaveLength(1));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
 
@@ -127,7 +109,7 @@ describe("admin App: what the first minutes look like", { timeout: 15_000 }, () 
   });
 
   it("the gallery can be named before the last photo is up, and that one goes in too", async () => {
-    let land; server.hold = { name: "b.jpg", until: new Promise((ok) => { land = ok; }) };
+    server.hold["b.jpg"] = gate();
     render(App);
     await screen.findByText("Start with a few photos");
     await choose("a.jpg", "b.jpg");
@@ -135,7 +117,7 @@ describe("admin App: what the first minutes look like", { timeout: 15_000 }, () 
     await fireEvent.input(screen.getByLabelText("Title"), { target: { value: "Rome" } });
     await press("Create");
     await waitFor(() => expect(server.galleries[0]?.momentIds).toEqual(["up-a.jpg"]));
-    land();
+    server.hold["b.jpg"].open();
     await waitFor(() => expect(server.galleries[0].momentIds).toEqual(["up-a.jpg", "up-b.jpg"]));
     expect(screen.queryByLabelText("Title")).toBeNull();     // nobody is asked again about the second one
   });
@@ -243,7 +225,8 @@ describe("admin App: working through a library", { timeout: 15_000 }, () => {
     await fireEvent.input(screen.getByLabelText("Caption"), { target: { value: "Kaya toast" } });
     await press("Next photo");
     await waitFor(() => expect(screen.getByLabelText("Place")).toHaveValue("Merlion"));
-    expect(api.patch).toHaveBeenCalledWith("m1", expect.objectContaining({ captions: [expect.objectContaining({ text: "Kaya toast" })] }));
+    // Only what was changed: the rest of the photo is not this page's to say.
+    expect(api.patch.mock.calls).toEqual([["m1", { captions: [expect.objectContaining({ text: "Kaya toast" })] }]]);
     expect(screen.getByRole("button", { name: "Next photo" })).toBeDisabled();
   });
 });

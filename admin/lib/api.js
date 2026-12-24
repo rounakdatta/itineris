@@ -4,31 +4,43 @@ import { dayLabel as sayDay } from "../../src/lib/itinerary.js";
 // and signs people in itself.
 export const BASE = "/creator";
 
-const J = async (r) => {
-  if (r.status === 401) throw new Error("Signed out. Sign in again to continue.");
-  if (!r.ok) { let msg = `${r.status}`; try { msg = (await r.json()).error ?? msg; } catch { /* text */ } throw new Error(msg); }
-  return r.json();
+// Every answer comes through here. `status` is who said no, which decides
+// whether asking again could help: 0 is nobody, because the line is down or the
+// server is. The browser's own words for that are "Failed to fetch".
+const no = (message, status) => Object.assign(new Error(message), { status });
+const DOWN = "The server is not answering.";
+const J = async (asked) => {
+  let r;
+  try { r = await asked; } catch { throw no(DOWN, 0); }
+  if (r.status === 401) throw no("Signed out. Sign in again to continue.", 401);
+  const said = await r.json().catch(() => null);
+  if (!r.ok) throw no(said?.error ?? (r.status >= 500 ? DOWN : `The server said no (${r.status}).`), r.status);
+  // A page where an answer should be is a café's wifi, not the server.
+  if (said === null) throw no(DOWN, 0);
+  return said;
 };
 const json = (method, body) => ({ method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+// Words go up one after another, so one that hangs must not hold up the rest.
+const soon = (init) => ({ ...init, signal: AbortSignal.timeout?.(20_000) });
 
 export const api = {
   // Answers without a session too: { signedIn: false, signInUrl } is how the
   // app knows to show the sign-in screen rather than an error.
-  me: () => fetch(`${BASE}/api/me`).then(J),
-  signOut: () => fetch(`${BASE}/auth/signout`, { method: "POST" }).then(J),
-  library: () => fetch("/creator/api/library").then(J),
+  me: () => J(fetch(`${BASE}/api/me`)),
+  signOut: () => J(fetch(`${BASE}/auth/signout`, { method: "POST" })),
+  library: () => J(fetch("/creator/api/library")),
   // Same, plus whether the service worker served a saved copy (we are offline,
   // or the server is unreachable even though the browser thinks it is online).
-  libraryWithMeta: async () => { const r = await fetch("/creator/api/library"); return { body: await J(r), fromCache: r.headers.get("x-itineris-cache") === "fallback" }; },
-  patch: (id, body) => fetch(`/creator/api/moments/${id}`, json("PATCH", body)).then(J),
-  bulk: (ids, body) => fetch("/creator/api/moments", json("PATCH", { ids, ...body })).then(J),
-  resolveLink: (url) => fetch(`/creator/api/resolve-link?url=${encodeURIComponent(url)}`).then(J),
-  refreshGoogle: (id) => fetch(`/creator/api/moments/${id}/google`, { method: "POST" }).then(J),
-  searchPlaces: (q, bias) => fetch(`/creator/api/places/search?q=${encodeURIComponent(q)}${bias && Number.isFinite(bias.lat) && Number.isFinite(bias.lng) ? `&lat=${bias.lat}&lng=${bias.lng}` : ""}`).then(J),
-  remove: (id) => fetch(`/creator/api/moments/${id}`, { method: "DELETE" }).then(J),
-  createGallery: (body) => fetch("/creator/api/galleries", json("POST", body)).then(J),
-  patchGallery: (id, body) => fetch(`/creator/api/galleries/${id}`, json("PATCH", body)).then(J),
-  removeGallery: (id) => fetch(`/creator/api/galleries/${id}`, { method: "DELETE" }).then(J),
+  libraryWithMeta: async () => { const asked = fetch("/creator/api/library"); return { body: await J(asked), fromCache: (await asked).headers.get("x-itineris-cache") === "fallback" }; },
+  patch: (id, body) => J(fetch(`/creator/api/moments/${id}`, soon(json("PATCH", body)))),
+  bulk: (ids, body) => J(fetch("/creator/api/moments", json("PATCH", { ids, ...body }))),
+  resolveLink: (url) => J(fetch(`/creator/api/resolve-link?url=${encodeURIComponent(url)}`)),
+  refreshGoogle: (id) => J(fetch(`/creator/api/moments/${id}/google`, { method: "POST" })),
+  searchPlaces: (q, bias) => J(fetch(`/creator/api/places/search?q=${encodeURIComponent(q)}${bias && Number.isFinite(bias.lat) && Number.isFinite(bias.lng) ? `&lat=${bias.lat}&lng=${bias.lng}` : ""}`)),
+  remove: (id) => J(fetch(`/creator/api/moments/${id}`, { method: "DELETE" })),
+  createGallery: (body) => J(fetch("/creator/api/galleries", json("POST", body))),
+  patchGallery: (id, body) => J(fetch(`/creator/api/galleries/${id}`, soon(json("PATCH", body)))),
+  removeGallery: (id) => J(fetch(`/creator/api/galleries/${id}`, { method: "DELETE" })),
   // One file per request, with progress. Rejects with {status} so the queue can
   // tell "signed out" (401) and "server down" (5xx, network) from "this file was
   // refused" (a JSON body with errors), which is the difference between retrying

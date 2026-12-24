@@ -4,12 +4,7 @@ import { tick } from "svelte";
 
 vi.mock("../admin/lib/api.js", async (orig) => {
   const m = await orig();
-  return { ...m, api: { ...m.api,
-    patch: vi.fn(async (id, body) => ({ id, ...body, galleries: ["g1"], media: {}, tags: body.tags })),
-    refreshGoogle: vi.fn(async (id) => ({ id, google: { placeId: "ChIJx", rating: 4.5, ratingCount: 762, type: "Museum", mapsUri: "https://maps.google.com/?cid=3" }, galleries: ["g1"] })),
-    patchGallery: vi.fn(async () => ({})),
-    remove: vi.fn(async () => ({})),
-  } };
+  return { ...m, api: { ...m.api, refreshGoogle: vi.fn() } };
 });
 import { api } from "../admin/lib/api.js";
 import MomentEditor from "../admin/MomentEditor.svelte";
@@ -17,7 +12,11 @@ import MomentEditor from "../admin/MomentEditor.svelte";
 const moment = { id: "m1", t: "2026-03-14T08:40:12+08:00", tz: "exif", lat: 1.28, lng: 103.84, place: "Chinatown", caption: "", tags: ["food"], galleries: ["g1"], media: { src: "media/x.webp", w: 1600, h: 1200 }, filename: "a.jpg" };
 const galleries = [{ id: "g1", title: "Home", home: true }, { id: "g2", title: "Friends", home: false }];
 const flush = () => new Promise((r) => setTimeout(r, 0));
-beforeEach(() => { vi.clearAllMocks(); });
+// What Google says now, about the photo as the server has it.
+const google = { placeId: "ChIJx", rating: 4.5, ratingCount: 762, type: "Museum", mapsUri: "https://maps.google.com/?cid=3" };
+const press = (name) => fireEvent.click(screen.getByRole("button", { name }));
+const spot = { lat: 1.28, lng: 103.84, mapsUrl: null, placeId: null };
+beforeEach(() => { vi.clearAllMocks(); api.refreshGoogle.mockImplementation(async () => ({ ...moment, google })); });
 
 describe("MomentEditor", () => {
   it("a video shows a still, never the .mp4 an <img> cannot draw, and says it is one", () => {
@@ -55,15 +54,50 @@ describe("MomentEditor", () => {
     expect(screen.getByRole("button", { name: "+ run" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
   });
-  it("saving writes fields and gallery membership changes", async () => {
-    const onSaved = vi.fn();
-    render(MomentEditor, { moment, galleries, onSaved, onClose: () => {} });
+  it("saving says what was changed and nothing else, and is done with it", async () => {
+    // It used to say all of it, as this page last knew it: an open sheet put
+    // back whatever had been written somewhere else in the meantime.
+    const onSave = vi.fn(), onClose = vi.fn();
+    render(MomentEditor, { moment, galleries, onSave, onClose });
     await fireEvent.click(screen.getByLabelText(/Friends/));
-    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await new Promise((r) => setTimeout(r, 0));
-    expect(api.patch).toHaveBeenCalledWith("m1", expect.objectContaining({ place: "Chinatown", tags: ["food"], lat: 1.28, lng: 103.84, t: "2026-03-14T08:40:12+08:00" }));
-    expect(api.patchGallery).toHaveBeenCalledWith("g2", { add: ["m1"] });
-    expect(onSaved.mock.calls[0][0].galleries.sort()).toEqual(["g1", "g2"]);
+    await fireEvent.click(screen.getByLabelText(/Home/));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(onSave.mock.calls).toEqual([[{ into: { g1: false, g2: true } }]]);
+    expect(onClose).toHaveBeenCalledTimes(1);                                          // there and then: no network in it
+  });
+  it("what cannot be right is said while there is a sheet to say it on", async () => {
+    const onSave = vi.fn(), onClose = vi.fn();
+    render(MomentEditor, { moment, galleries, onSave, onClose });
+    const lat = screen.getByLabelText("Latitude"), alert = () => screen.getByRole("alert");
+    await fireEvent.input(lat, { target: { value: "" } }); await press("Save");
+    expect(alert()).toHaveTextContent("Give both latitude and longitude, or neither.");
+    await fireEvent.input(lat, { target: { value: "128" } }); await press("Save");
+    expect(alert()).toHaveTextContent("Latitude goes from -90 to 90");
+    await fireEvent.input(lat, { target: { value: "1,28" } }); await press("Save");
+    expect(alert()).toHaveTextContent("Latitude goes from -90 to 90");
+    expect(onSave).not.toHaveBeenCalled(); expect(onClose).not.toHaveBeenCalled();
+    await fireEvent.input(lat, { target: { value: "1.3" } }); await press("Save");
+    expect(onSave).toHaveBeenCalledWith({ spot: { ...spot, lat: 1.3 } });
+  });
+  it("taken off the map, it is said to be nowhere", async () => {
+    const onSave = vi.fn();
+    render(MomentEditor, { moment: { ...moment, mapsUrl: "https://maps.google.com/?cid=5" }, galleries, onSave });
+    for (const name of ["Latitude", "Longitude"]) await fireEvent.input(screen.getByLabelText(name), { target: { value: "" } });
+    await press("Save");
+    expect(onSave).toHaveBeenCalledWith({ spot: { lat: null, lng: null, mapsUrl: null, placeId: null } });
+  });
+  it("a tag still being typed counts", async () => {
+    // Ctrl+Enter saved everything but the word under the cursor, and Escape
+    // threw it away without asking.
+    const onSave = vi.fn(), onClose = vi.fn();
+    render(MomentEditor, { moment, galleries, onSave, onClose });
+    const tag = screen.getByLabelText("Add a tag");
+    await fireEvent.input(tag, { target: { value: " Night," } });
+    await fireEvent.keyDown(tag, { key: "Escape" });
+    expect(screen.getByText("Save what you changed?")).toBeInTheDocument(); expect(onClose).not.toHaveBeenCalled();
+    await fireEvent.keyDown(tag, { key: "Escape" });
+    await fireEvent.keyDown(tag, { key: "Enter", ctrlKey: true });
+    expect(onSave).toHaveBeenCalledWith({ tags: ["food", "night"] }); expect(onClose).toHaveBeenCalledTimes(1);
   });
   it("changing the offset rewrites the stored time", async () => {
     render(MomentEditor, { moment, galleries });
@@ -113,32 +147,31 @@ describe("MomentEditor", () => {
 describe("MomentEditor: a whole trip in one sitting", () => {
   const steps = { prev: null, next: "m2", at: 1, of: 2 };
   const write = (text) => fireEvent.input(screen.getByLabelText("Caption"), { target: { value: text } });
-  it("next keeps what was written and goes on to the next photo", async () => {
-    const onStep = vi.fn(), onSaved = vi.fn(), onClose = vi.fn();
-    render(MomentEditor, { moment, galleries, steps, onStep, onSaved, onClose });
+  it("next says what was written and goes on, without waiting for anybody", async () => {
+    const onStep = vi.fn(), onSave = vi.fn(), onClose = vi.fn();
+    render(MomentEditor, { moment, galleries, steps, onStep, onSave, onClose });
     expect(screen.getByText("1 of 2")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Previous photo" })).toBeDisabled();
     await write("Kaya toast");
-    await fireEvent.click(screen.getByRole("button", { name: "Next photo" })); await flush();
-    expect(api.patch).toHaveBeenCalledWith("m1", expect.objectContaining({ captions: [expect.objectContaining({ text: "Kaya toast" })] }));
+    fireEvent.click(screen.getByRole("button", { name: "Next photo" }));
+    expect(onSave.mock.calls).toEqual([[{ captions: [expect.objectContaining({ text: "Kaya toast" })] }]]);
     expect(onStep).toHaveBeenCalledWith("m2");
     expect(onClose).not.toHaveBeenCalled();
   });
-  it("...sends nothing when nothing was changed", async () => {
-    const onStep = vi.fn();
-    render(MomentEditor, { moment, galleries, steps, onStep });
-    await fireEvent.keyDown(window, { key: "ArrowRight" }); await flush();
+  it("...says nothing when nothing was changed", async () => {
+    const onStep = vi.fn(), onSave = vi.fn();
+    render(MomentEditor, { moment, galleries, steps, onStep, onSave });
+    await fireEvent.keyDown(window, { key: "ArrowRight" });
     expect(onStep).toHaveBeenCalledWith("m2");
-    expect(api.patch).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
   });
-  it("...and stays put when it could not be kept", async () => {
-    api.patch.mockImplementationOnce(async () => { throw new Error("the server is not answering"); });
-    const onStep = vi.fn();
-    render(MomentEditor, { moment, galleries, steps, onStep });
-    await write("Kaya toast");
-    await fireEvent.click(screen.getByRole("button", { name: "Next photo" })); await flush();
-    expect(onStep).not.toHaveBeenCalled();
-    expect(screen.getByRole("alert")).toHaveTextContent("the server is not answering");
+  it("...and stays put on something that cannot be right", async () => {
+    const onStep = vi.fn(), onSave = vi.fn();
+    render(MomentEditor, { moment, galleries, steps, onStep, onSave });
+    await write("Kaya toast"); await fireEvent.input(screen.getByLabelText("Longitude"), { target: { value: "" } });
+    await press("Next photo");
+    expect(onStep).not.toHaveBeenCalled(); expect(onSave).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent("Give both");
     expect(screen.getByLabelText("Caption")).toHaveValue("Kaya toast");
   });
   it("arrow keys belong to the words while somebody is writing them", async () => {
@@ -150,8 +183,8 @@ describe("MomentEditor: a whole trip in one sitting", () => {
   it("leaving with unsaved words asks, whichever way out was taken", async () => {
     // Escape, the cross and a press outside all used to throw them away
     // without a word.
-    const onClose = vi.fn();
-    const { component, container } = render(MomentEditor, { moment, galleries, onClose });
+    const onClose = vi.fn(), onSave = vi.fn();
+    const { component, container } = render(MomentEditor, { moment, galleries, onClose, onSave });
     await write("Kaya toast");
     await fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.getByRole("alert")).toHaveTextContent("Save what you changed?");
@@ -170,7 +203,7 @@ describe("MomentEditor: a whole trip in one sitting", () => {
     await tick();
     await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(api.patch).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
   });
   // Every shape a photo has been stored in is one somebody may only be looking
   // at. A time without seconds came back out of the fields with them, so
@@ -191,15 +224,18 @@ describe("MomentEditor: a whole trip in one sitting", () => {
   });
   it("delete asks on the photo itself, and says what is kept", async () => {
     vi.stubGlobal("confirm", () => { throw new Error("window.confirm is not a design"); });
-    const onDeleted = vi.fn();
-    render(MomentEditor, { moment, galleries, onDeleted });
-    await fireEvent.click(screen.getByRole("button", { name: "Delete photo" }));
+    const onDelete = vi.fn(async () => {});
+    render(MomentEditor, { moment, galleries, onDelete });
+    await press("Delete photo");
     expect(screen.getByText("It leaves every gallery. The original file is kept.")).toBeInTheDocument();
-    await fireEvent.click(screen.getByRole("button", { name: "Keep it" }));
-    expect(api.remove).not.toHaveBeenCalled();
-    await fireEvent.click(screen.getByRole("button", { name: "Delete photo" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Delete" })); await flush();
-    expect(api.remove).toHaveBeenCalledWith("m1"); expect(onDeleted).toHaveBeenCalledWith("m1");
+    await press("Keep it");
+    expect(onDelete).not.toHaveBeenCalled();
+    await press("Delete photo");
+    onDelete.mockImplementationOnce(async () => { throw new Error("The server is not answering."); });
+    await press("Delete"); await flush();
+    expect(screen.getByRole("alert")).toHaveTextContent("The server is not answering.");
+    await press("Delete"); await flush();
+    expect(onDelete).toHaveBeenCalledTimes(2); expect(screen.queryByRole("alert")).toBeNull();
   });
   it("links to the photo as everybody else sees it, once somebody can", () => {
     const { unmount } = render(MomentEditor, { moment, galleries });
@@ -211,41 +247,84 @@ describe("MomentEditor: a whole trip in one sitting", () => {
   });
 });
 
+describe("MomentEditor: the photo changes underneath", () => {
+  // `moment` is read from the library, which goes on being read while somebody
+  // is writing. A photo only looked at asked to be saved, and Next put the old
+  // words back over the ones that had just been saved.
+  const write = (text) => fireEvent.input(screen.getByLabelText("Caption"), { target: { value: text } });
+  it("what was only looked at is not put back over what is there now", async () => {
+    const onSave = vi.fn(), onStep = vi.fn(), steps = { prev: null, next: "m2", at: 1, of: 2 };
+    const { rerender } = render(MomentEditor, { moment, galleries, steps, onSave, onStep });
+    await rerender({ moment: { ...moment, caption: "Saved a moment ago", place: "Maxwell", galleries: [] } });
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    await press("Next photo");
+    expect(onStep).toHaveBeenCalled(); expect(onSave).not.toHaveBeenCalled();
+  });
+  it("it lands while it is open: the sheet stays, the words too, and the rest is what the server read off the file", async () => {
+    const onSave = vi.fn(), queued = { ...moment, id: "queue-1", place: "", tags: [], galleries: ["g1"], lat: null, lng: null, media: { src: "", type: "video", w: 0, h: 0 } };
+    const { rerender, container } = render(MomentEditor, { moment: queued, pending: true, galleries, onSave });
+    const sheet = container.querySelector(".sheet");
+    expect(screen.getByText("Waiting to upload")).toBeInTheDocument();
+    await write("Half a sentence about"); await fireEvent.click(screen.getByLabelText(/Friends/));
+    await fireEvent.input(screen.getByLabelText("Add a tag"), { target: { value: "night" } }); await fireEvent.keyDown(screen.getByLabelText("Add a tag"), { key: "Enter" });
+    await rerender({ pending: false, moment: { ...moment, id: "m9", t: "2026-03-14T07:00:00+08:00", place: "Merlion", tags: ["run"], galleries: ["g1"] } });
+    expect(container.querySelector(".sheet")).toBe(sheet);
+    expect(screen.getByLabelText("Caption")).toHaveValue("Half a sentence about");
+    expect(screen.getByLabelText("Place")).toHaveValue("Merlion");
+    expect(screen.getByLabelText("Latitude")).toHaveValue("1.28");                      // a video's own GPS, which only the server can read
+    expect(document.querySelector('input[type="datetime-local"]').value).toBe("2026-03-14T07:00");
+    expect(screen.queryByText("Waiting to upload")).toBeNull();
+    await press("Save");
+    expect(onSave).toHaveBeenCalledWith({ captions: [expect.objectContaining({ text: "Half a sentence about" })], tags: ["run", "night"], into: { g2: true } });
+  });
+});
+
 describe("MomentEditor: Google Maps link", () => {
-  it("shows the exact link, sends it with the location, and drops it when the coordinates are typed over", async () => {
-    const linked = { ...moment, mapsUrl: "https://maps.google.com/?cid=5" };
-    const { unmount } = render(MomentEditor, { moment: linked, galleries, onSaved: vi.fn(), onClose: () => {} });
+  it("shows the exact link, and drops it when the coordinates are typed over", async () => {
+    const linked = { ...moment, mapsUrl: "https://maps.google.com/?cid=5" }, onSave = vi.fn();
+    render(MomentEditor, { moment: linked, galleries, onSave });
     expect(screen.getByRole("link", { name: /exact place on Google Maps/ })).toHaveAttribute("href", "https://maps.google.com/?cid=5");
-    await fireEvent.input(screen.getByLabelText("Caption"), { target: { value: "Mezze" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await new Promise((r) => setTimeout(r, 0));
-    expect(api.patch).toHaveBeenCalledWith("m1", expect.objectContaining({ mapsUrl: "https://maps.google.com/?cid=5", lat: 1.28, lng: 103.84 }));
-    unmount(); vi.clearAllMocks();
-    render(MomentEditor, { moment: linked, galleries, onSaved: vi.fn(), onClose: () => {} });
     await fireEvent.input(screen.getByLabelText("Latitude"), { target: { value: "1.29" } });
     expect(screen.queryByRole("link", { name: /exact place on Google Maps/ })).toBeNull();
-    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await new Promise((r) => setTimeout(r, 0));
-    expect(api.patch).toHaveBeenCalledWith("m1", expect.objectContaining({ mapsUrl: null, lat: 1.29 }));
+    await press("Save");
+    expect(onSave).toHaveBeenCalledWith({ spot: { ...spot, lat: 1.29 } });
   });
 });
 
 describe("MomentEditor: what Google says", () => {
+  const cafe = { placeId: "ChIJa", rating: 4.2, ratingCount: 120, type: "Cafe", mapsUri: "https://maps.google.com/?cid=2" };
   it("shows the Google line when known, and asks the server to look again in words", async () => {
-    const onSaved = vi.fn();
-    render(MomentEditor, { moment: { ...moment, google: { placeId: "ChIJa", rating: 4.2, ratingCount: 120, type: "Cafe", mapsUri: "https://maps.google.com/?cid=2" } }, galleries, onSaved, onClose: () => {} });
+    const onGoogle = vi.fn(), onSave = vi.fn();
+    render(MomentEditor, { moment: { ...moment, google: cafe }, galleries, onGoogle, onSave });
     expect(screen.getByText("4.2")).toBeInTheDocument(); expect(screen.getByText(/\(120\)/)).toBeInTheDocument(); expect(screen.getByText(/Cafe/)).toBeInTheDocument();
     // "↻" said nothing about what it would do, or to whom.
-    await fireEvent.click(screen.getByRole("button", { name: "Ask Google again" }));
-    await new Promise((r) => setTimeout(r, 0));
+    await press("Ask Google again"); await flush();
     expect(api.refreshGoogle).toHaveBeenCalledWith("m1");
     expect(screen.getByText("4.5")).toBeInTheDocument(); expect(screen.getByText(/Museum/)).toBeInTheDocument();
-    expect(onSaved).toHaveBeenCalled();
-    // Another place than last time, and the photo goes by that one from now on:
-    // the next Save used to pin it to the answer that had just been replaced.
-    await fireEvent.input(screen.getByLabelText("Caption"), { target: { value: "Laksa" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Save" })); await flush();
-    expect(api.patch).toHaveBeenCalledWith("m1", expect.objectContaining({ placeId: "ChIJx" }));
+    expect(onGoogle).toHaveBeenCalledWith(expect.objectContaining({ id: "m1", google }));
+    // Another place than last time is what it is now, not something to save.
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    // Called something of one's own, it stays pinned to the answer on show.
+    await fireEvent.input(screen.getByLabelText("Place"), { target: { value: "The laksa place" } });
+    await press("Save");
+    expect(onSave).toHaveBeenCalledWith({ place: "The laksa place", spot: { ...spot, placeId: "ChIJx" } });
+  });
+  it("a place picked while Google is being asked about the last one is the one that counts", async () => {
+    let answer; api.refreshGoogle.mockImplementation(() => new Promise((ok) => { answer = () => ok({ ...moment, placeId: "ChIJa", google: cafe }); }));
+    const known = [{ key: "g:ChIJyamo", name: "Yamo", lat: 37.7619, lng: -122.4194, placeId: "ChIJyamo", mapsUrl: null, google: { placeId: "ChIJyamo", rating: 4.8, name: "Yamo" }, count: 2 }], onSave = vi.fn();
+    render(MomentEditor, { moment: { ...moment, placeId: "ChIJa", google: cafe }, galleries, known, onSave });
+    await press("Ask Google again");
+    await press("Move it on the map"); await fireEvent.click(await screen.findByRole("button", { name: /Yamo/ }));
+    answer(); await flush();
+    expect(screen.getByText("4.8")).toBeInTheDocument();
+    await press("Save");
+    expect(onSave).toHaveBeenCalledWith({ place: "Yamo", spot: { lat: 37.7619, lng: -122.4194, mapsUrl: null, placeId: "ChIJyamo" } });
+  });
+  it("nobody answering is said where it was asked", async () => {
+    api.refreshGoogle.mockImplementation(async () => { throw new Error("The server is not answering."); });
+    render(MomentEditor, { moment, galleries });
+    await press("Ask Google about it"); await flush();
+    expect(screen.getByText("The server is not answering.")).toBeInTheDocument();
   });
   it("keeps its own bookkeeping to itself when there is nothing to say", () => {
     // "Google: not looked up yet" appeared on every photo with no place named
@@ -278,19 +357,20 @@ describe("MomentEditor: what Google says", () => {
 });
 
 describe("MomentEditor: pinned to a Google place", () => {
-  it("picking one of your places pins the photo, and Save sends the Place ID", async () => {
+  it("picking one of your places pins the photo, and Save says so", async () => {
     const known = [{ key: "g:ChIJyamo", name: "Yamo", lat: 37.7619, lng: -122.4194, placeId: "ChIJyamo", mapsUrl: "https://maps.google.com/?cid=77", google: { placeId: "ChIJyamo", rating: 4.5, name: "Yamo" }, count: 2 }];
-    render(MomentEditor, { moment, galleries, known, onSaved: vi.fn(), onClose: () => {} });
+    const onSave = vi.fn();
+    render(MomentEditor, { moment, galleries, known, onSave });
     await fireEvent.click(screen.getByRole("button", { name: "Move it on the map" }));
     await fireEvent.click(screen.getByRole("button", { name: /Yamo/ }));
     expect(screen.getByText(/Pinned to a Google place/)).toBeInTheDocument();
     expect(screen.getByLabelText("Place")).toHaveValue("Yamo");
-    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await new Promise((r) => setTimeout(r, 0));
-    expect(api.patch).toHaveBeenCalledWith("m1", expect.objectContaining({ placeId: "ChIJyamo", lat: 37.7619, lng: -122.4194, place: "Yamo", mapsUrl: "https://maps.google.com/?cid=77" }));
+    await press("Save");
+    expect(onSave).toHaveBeenCalledWith({ place: "Yamo", spot: { placeId: "ChIJyamo", lat: 37.7619, lng: -122.4194, mapsUrl: "https://maps.google.com/?cid=77" } });
   });
-  it("with a caption, the styler appears: a face, a pill, a nudge, and Save sends captionStyle", async () => {
-    render(MomentEditor, { moment: { ...moment, caption: "Kaya toast" }, galleries, onSaved: vi.fn(), onClose: () => {} });
+  it("with a caption, the styler appears: a face, a pill, a nudge, and Save says all of it", async () => {
+    const onSave = vi.fn();
+    render(MomentEditor, { moment: { ...moment, caption: "Kaya toast" }, galleries, onSave });
     expect(screen.getByTestId("caption-frame").querySelector(".cap")).toHaveTextContent("Kaya toast");
     // twelve faces, in three labelled moods, each chip written in the face it offers
     const picker = screen.getByRole("group", { name: "Font" });
@@ -305,12 +385,12 @@ describe("MomentEditor: pinned to a Google place", () => {
     // tilt: the slider and Straighten
     await fireEvent.input(screen.getByLabelText("Tilt"), { target: { value: "-8" } });
     expect(screen.getByTestId("caption-frame").querySelector(".cap").getAttribute("style").replace(/\s/g, "")).toContain("--cap-rot:-8deg");
-    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await new Promise((r) => setTimeout(r, 0));
-    expect(api.patch).toHaveBeenCalledWith("m1", expect.objectContaining({ captions: [expect.objectContaining({ text: "Kaya toast", font: "editorial", bg: "dark", x: 0.51, y: 0.82, rot: -8 })] }));
+    await press("Save");
+    expect(onSave).toHaveBeenCalledWith({ captions: [expect.objectContaining({ text: "Kaya toast", font: "editorial", bg: "dark", x: 0.51, y: 0.82, rot: -8 })] });
   });
   it("a few captions on one photo: add, write, style and remove, each keeping its own place", async () => {
-    render(MomentEditor, { moment: { ...moment, caption: "Kaya toast" }, galleries, onSaved: vi.fn(), onClose: () => {} });
+    const onSave = vi.fn();
+    render(MomentEditor, { moment: { ...moment, caption: "Kaya toast" }, galleries, onSave });
     expect(screen.getByLabelText("Caption")).toHaveValue("Kaya toast");
     await fireEvent.click(screen.getByRole("button", { name: "+ caption" }));
     expect(screen.getByLabelText("Caption 2 of 2")).toHaveValue("");                       // the new one is empty and chosen
@@ -321,12 +401,11 @@ describe("MomentEditor: pinned to a Google place", () => {
     expect(shown[1].getAttribute("style")).toContain("Pacifico");                          // ...and wears it
     expect(shown[1].classList.contains("selected")).toBe(true);                            // the chosen one owns the handle
     expect(shown[0].querySelector(".turn")).toBeNull();
-    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await new Promise((r) => setTimeout(r, 0));
-    expect(api.patch).toHaveBeenCalledWith("m1", expect.objectContaining({ captions: [
+    await press("Save");
+    expect(onSave).toHaveBeenCalledWith({ captions: [
       expect.objectContaining({ text: "Kaya toast", y: 0.82 }),
       expect.objectContaining({ text: "6am, before the queue", font: "retro", y: 0.68 }),   // stacked above the first, not on top of it
-    ] }));
+    ] });
     // choosing the first one puts the controls back on it; Remove drops the chosen one
     await fireEvent.click(screen.getByRole("button", { name: /^1\. Kaya toast/ }));
     expect(screen.getByLabelText("Caption 1 of 2")).toHaveValue("Kaya toast");
@@ -334,15 +413,13 @@ describe("MomentEditor: pinned to a Google place", () => {
     expect(screen.getByLabelText("Caption")).toHaveValue("6am, before the queue");
     expect(screen.getByTestId("caption-frame").querySelectorAll(".cap")).toHaveLength(1);
   });
-  it("a caption nobody wrote anything in is not sent", async () => {
-    render(MomentEditor, { moment: { ...moment, caption: "Kaya toast" }, galleries, onSaved: vi.fn(), onClose: () => {} });
-    await fireEvent.click(screen.getByRole("button", { name: "+ caption" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await new Promise((r) => setTimeout(r, 0));
-    expect(api.patch).toHaveBeenCalledWith("m1", expect.objectContaining({ captions: [expect.objectContaining({ text: "Kaya toast" })] }));
+  it("a caption nobody wrote anything in is not a change", async () => {
+    render(MomentEditor, { moment: { ...moment, caption: "Kaya toast" }, galleries });
+    await press("+ caption");
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
   it("Straighten puts a tilted caption upright again", async () => {
-    render(MomentEditor, { moment: { ...moment, caption: "Kaya toast", captionStyle: { rot: -12 } }, galleries, onSaved: vi.fn(), onClose: () => {} });
+    render(MomentEditor, { moment: { ...moment, caption: "Kaya toast", captionStyle: { rot: -12 } }, galleries });
     expect(screen.getByLabelText("Tilt")).toHaveValue("-12");
     await fireEvent.click(screen.getByRole("button", { name: "Straighten" }));
     expect(screen.getByLabelText("Tilt")).toHaveValue("0");
@@ -350,7 +427,8 @@ describe("MomentEditor: pinned to a Google place", () => {
   });
   it("no caption, no controls for one; written from scratch it starts plain, and Reset returns it there", async () => {
     // A style with nothing written in it is not a caption, so it does not come back with the words.
-    render(MomentEditor, { moment: { ...moment, caption: "", captionStyle: { font: "editorial" } }, galleries, onSaved: vi.fn(), onClose: () => {} });
+    const onSave = vi.fn();
+    render(MomentEditor, { moment: { ...moment, caption: "", captionStyle: { font: "editorial" } }, galleries, onSave });
     // The photo is there from the start, with a place on it for the words.
     const frame = screen.getByTestId("caption-frame");
     expect(frame.querySelector(".cap")).toBeNull(); expect(screen.queryByRole("group", { name: "Font" })).toBeNull();
@@ -364,17 +442,16 @@ describe("MomentEditor: pinned to a Google place", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Elegant" }));
     await fireEvent.click(screen.getByRole("button", { name: "Reset" }));
     expect(screen.queryByRole("button", { name: "Reset" })).toBeNull();
-    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await new Promise((r) => setTimeout(r, 0));
-    expect(api.patch).toHaveBeenCalledWith("m1", expect.objectContaining({ captions: [{ text: "Now with words", x: 0.5, y: 0.82, rot: 0, font: "clean", size: "m", bg: "none", ink: "light", align: "center" }] }));
+    await press("Save");
+    expect(onSave).toHaveBeenCalledWith({ captions: [{ text: "Now with words", x: 0.5, y: 0.82, rot: 0, font: "clean", size: "m", bg: "none", ink: "light", align: "center" }] });
   });
-  it("Unpin clears the pin; typing coordinates does too", async () => {
-    render(MomentEditor, { moment: { ...moment, placeId: "ChIJold", google: { placeId: "ChIJold", name: "Old Place", rating: 4 } }, galleries, onSaved: vi.fn(), onClose: () => {} });
+  it("Unpin clears the pin", async () => {
+    const onSave = vi.fn();
+    render(MomentEditor, { moment: { ...moment, placeId: "ChIJold", google: { placeId: "ChIJold", name: "Old Place", rating: 4 } }, galleries, onSave });
     expect(screen.getByText(/Pinned to a Google place/)).toHaveTextContent("Old Place");
     await fireEvent.click(screen.getByRole("button", { name: "Unpin" }));
     expect(screen.queryByText(/Pinned to a Google place/)).toBeNull();
-    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await new Promise((r) => setTimeout(r, 0));
-    expect(api.patch).toHaveBeenCalledWith("m1", expect.objectContaining({ placeId: null }));
+    await press("Save");
+    expect(onSave).toHaveBeenCalledWith({ spot });
   });
 });

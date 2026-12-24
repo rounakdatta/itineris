@@ -33,6 +33,13 @@ export async function world({ browser, dir, shots, problems, seed = true, google
   const w = {
     dir, disk, site: nginx.url, desk, server, edge, nginx, context, api,
     photos: () => api("GET", "moments"),
+    // One photo as the server has it, as soon as it has heard that much: the page
+    // does not wait for it, so neither does whoever is reading this.
+    async told(id, fn, ms = 8000) {
+      let m;
+      for (const end = Date.now() + ms; Date.now() < end; await sleep(60)) { m = (await w.photos()).find((x) => x.id === id); if (m && fn(m)) break; }
+      return m;
+    },
     galleries: () => api("GET", "galleries"),
     published: async (id = DEMO) => (await fetch(`${nginx.url}/data/galleries/${id}.json`)).json(),
     async open(url, until, { w: width = 390, h: height = 844, touch = true, dark = false, dpr = 2 } = {}) {

@@ -2,8 +2,13 @@
   // One photo: how it will look on the left, what is said about it on the
   // right. Previous and next keep what was changed, so a whole trip can be
   // written up without closing this once.
-  import { onMount } from "svelte";
+  //
+  // It says what was changed and lets go at once (`onSave`); getting that to the
+  // server is somebody else's job. Nothing here waits for the network with
+  // another photo about to be opened over it.
+  import { onMount, untrack } from "svelte";
   import { api, stillUrl, splitIso, joinIso, OFFSETS, storyUrl, dayKey, dayLabel, clockOf } from "./lib/api.js";
+  import { carry, same, some } from "./lib/said.js";
   import { exact } from "../server/count.js";
   import { captionsOf, nextCaption, normalizeStyle } from "../server/caption.js";
   import Icon from "../src/components/Icon.svelte";
@@ -11,19 +16,31 @@
   import CaptionStyler from "./CaptionStyler.svelte";
   import PhotoFrame from "./PhotoFrame.svelte";
 
-  // `pending`: a queued photo that has not been uploaded yet. Same fields, but
-  // saving writes to the on-device queue (onSaveLocal) instead of the server.
-  // `steps`: { prev, next, at, of }, the photos either side of this one.
-  let { moment, pending = false, galleries = [], suggestions = [], neighbours = { prev: null, next: null }, steps = null, known = [], placesEnabled = false, onSaved, onSaveLocal, onDeleted, onStep, onClose } = $props();
+  // `pending`: one that has not gone up yet. Same fields, same sheet: it can
+  // land while it is open. `steps`: { prev, next, at, of }, the ones either side.
+  let { moment, pending = false, galleries = [], suggestions = [], neighbours = { prev: null, next: null }, steps = null, known = [], placesEnabled = false, onSave, onDelete, onGoogle, onStep, onClose } = $props();
+
+  // What a photo says, whatever shape it was stored in, and what was written on
+  // this one when it was opened. `moment` itself goes on changing underneath:
+  // compared with that, a photo somebody had only looked at asked to be saved,
+  // and Next put the old words back over the new ones.
+  const written = (list) => list.filter((c) => c.text.trim()).map((c) => ({ ...c, text: c.text.trim() }));
+  const num = (v) => (v === "" || v === null || v === undefined ? null : +v);
+  function spotOf(a, b, mapsUrl, placeId) {
+    const lat = num(a), lng = num(b), on = lat !== null && lng !== null;
+    return { lat, lng, mapsUrl: (on && mapsUrl) || null, placeId: (on && placeId) || null };
+  }
+  const words = (m) => ({ captions: captionsOf(m), place: m.place ?? "", tags: [...(m.tags ?? [])], t: m.t, spot: spotOf(m.lat, m.lng, m.mapsUrl, m.placeId ?? m.google?.placeId), galleries: [...(m.galleries ?? [])] });
+  let was = $state.raw(words(moment));
 
   // A photo can carry a few captions; the textarea and the styler act on the
-  // chosen one. `captionsOf` accepts either shape, so a photo captioned before
-  // 0.18.0 opens as a list of one.
+  // chosen one.
   const isVideo = (m) => m?.type === "video" || /\.(mp4|mov|m4v|webm)$/i.test(m?.src ?? "");
-  // A still, never the video file (see stillUrl). A queued item carries its own
-  // poster, drawn on the device; if that failed there is nothing to show yet.
-  const still = $derived(pending ? (moment.media.src || "") : stillUrl(moment.media));
-  let captions = $state(captionsOf(moment));
+  // A still, never the video file (see stillUrl). One that is still going up is
+  // drawn from the device; if that could not be done there is nothing to show yet.
+  const own = moment.blob && typeof URL.createObjectURL === "function" ? URL.createObjectURL(moment.blob) : "";
+  const still = $derived(pending ? own : stillUrl(moment.media));
+  let captions = $state(words(moment).captions);
   let picked = $state(0);
   const caption = $derived(captions[picked]?.text ?? "");
   const editCaption = (text) => {
@@ -31,49 +48,86 @@
     captions = captions.map((c, i) => (i === picked ? { ...c, text } : c));
   };
   const styleCaption = (style) => { captions = captions.map((c, i) => (i === picked ? { ...(style ? { ...style } : normalizeStyle(null)), text: c.text } : c)); };
-  const addCaption = () => { captions = [...captions, nextCaption(captions, "")]; picked = captions.length - 1; words?.focus(); };
+  const addCaption = () => { captions = [...captions, nextCaption(captions, "")]; picked = captions.length - 1; lines?.focus(); };
   const removeCaption = (i) => { captions = captions.filter((_, j) => j !== i); picked = Math.max(0, Math.min(picked, captions.length - 1)); };
-  // What travels to the server: the ones with something written in them.
-  const written = $derived(captions.filter((c) => c.text.trim()).map((c) => ({ ...c, text: c.text.trim() })));
   let place = $state(moment.place ?? "");
-  let tags = $state([...moment.tags]);
+  let tags = $state([...(moment.tags ?? [])]);
   let lat = $state(moment.lat ?? "");
   let lng = $state(moment.lng ?? "");
   let mapsUrl = $state(moment.mapsUrl ?? null);   // exact Google Maps link, when the spot came from one
   let placeId = $state(moment.placeId ?? moment.google?.placeId ?? null);   // pinned to this Google place (one pin with its siblings)
-  const t0 = splitIso(moment.t);
-  let local = $state(t0.local);
-  let offset = $state(t0.offset);
+  let local = $state(splitIso(moment.t).local);
+  let offset = $state(splitIso(moment.t).offset);
   let inGalleries = $state([...(moment.galleries ?? [])]);
   let tagDraft = $state("");
-  let saving = $state(false);
+  let busy = $state(false);
   let error = $state(null);
   let asking = $state(null);      // null | "delete" | "leave"
   let showMap = $state(false);
   let google = $state(moment.google ?? null);
   let googleBusy = $state(false);
   let googleNote = $state(null);
-  let words = $state(null);
+  let lines = $state(null);
   let sheet;
-  async function refreshGoogle() {
-    googleBusy = true; googleNote = null;
-    try { const r = await api.refreshGoogle(moment.id); google = r.google ?? null; placeId = r.placeId ?? google?.placeId ?? null; if (r.placesError) googleNote = r.placesError; else if (!google?.placeId) googleNote = "Google has nothing by that name near this spot."; onSaved?.(r); }
-    catch (e) { googleNote = e.message; }
-    finally { googleBusy = false; }
-  }
 
   // A time nobody touched is the one it came with, to the letter. Taken apart
   // and put together again, "11:00+08:00" gained seconds, and a photo that had
   // only been looked at asked to be saved.
-  const t = $derived(local && offset && (local !== t0.local || offset !== t0.offset) ? joinIso({ local, seconds: local === t0.local ? t0.seconds : ":00", offset }) : moment.t);
+  const t0 = $derived(splitIso(was.t));
+  const t = $derived(local && offset && (local !== t0.local || offset !== t0.offset) ? joinIso({ local, seconds: local === t0.local ? t0.seconds : ":00", offset }) : was.t);
   const offsets = $derived(OFFSETS.includes(offset) ? OFFSETS : [...OFFSETS, offset].sort());
-  const numLat = $derived(lat === "" || lat === null ? null : +lat);
-  const numLng = $derived(lng === "" || lng === null ? null : +lng);
-  const placed = $derived(numLat !== null && numLng !== null);
-  const moved = $derived(place !== (moment.place ?? "") || String(lat) !== String(moment.lat ?? "") || String(lng) !== String(moment.lng ?? "") ||
-    (mapsUrl ?? null) !== (moment.mapsUrl ?? null) || (placeId ?? null) !== (moment.placeId ?? moment.google?.placeId ?? null));
-  const dirty = $derived(moved || JSON.stringify(written) !== JSON.stringify(captionsOf(moment)) || tags.join() !== moment.tags.join() || t !== moment.t ||
-    inGalleries.slice().sort().join() !== (moment.galleries ?? []).slice().sort().join());
+  const spot = $derived(spotOf(lat, lng, mapsUrl, placeId));
+  const placed = $derived(Number.isFinite(spot.lat) && Number.isFinite(spot.lng));
+
+  const asTag = (raw) => raw.trim().toLowerCase().replace(/[,#]/g, "");
+  // One still being typed counts: somebody who wrote it meant it.
+  const tagged = $derived(asTag(tagDraft) && !tags.includes(asTag(tagDraft)) ? [...tags, asTag(tagDraft)] : tags);
+
+  // What was changed, and nothing else (see said.js).
+  const said = $derived.by(() => {
+    const out = {}, into = {}, now = written(captions);
+    if (!same(now, was.captions)) out.captions = now;
+    if (place !== was.place) out.place = place;
+    if (!same(tagged, was.tags)) out.tags = tagged;
+    if (t !== was.t) out.t = t;
+    // Called something of one's own, a pinned place is still that place: its pin
+    // goes along, or Google would be asked about the new name.
+    if (!same(spot, was.spot) || ("place" in out && spot.placeId)) out.spot = spot;
+    for (const g of inGalleries) if (!was.galleries.includes(g)) into[g] = true;
+    for (const g of was.galleries) if (!inGalleries.includes(g)) into[g] = false;
+    return some(into) ? { ...out, into } : out;
+  });
+  const dirty = $derived(some(said));
+  const moved = $derived("place" in said || "spot" in said);
+
+  // It has landed, or Google has answered. What somebody changed here stays
+  // theirs, and the rest follows the photo.
+  function follow(m) {
+    const now = words(m), mine = said, news = (k) => !(k in mine) && !same(now[k], was[k]);
+    if (news("captions")) { captions = now.captions; picked = 0; }
+    if (news("place")) place = now.place;
+    if (news("t")) ({ local, offset } = splitIso(now.t));
+    if (news("spot")) { ({ mapsUrl, placeId } = now.spot); lat = now.spot.lat ?? ""; lng = now.spot.lng ?? ""; }
+    if (!("spot" in mine)) google = m.google ?? null;
+    tags = carry(was.tags, tags, now.tags);
+    inGalleries = carry(was.galleries, inGalleries, now.galleries);
+    was = now;
+  }
+  // A sheet is about one photo for as long as it is open, so its id changes
+  // once: when the photo lands.
+  let id = moment.id;
+  $effect.pre(() => { const m = moment; if (m.id !== id) untrack(() => { id = m.id; follow(m); }); });
+
+  async function askGoogle() {
+    googleBusy = true; googleNote = null;
+    try {
+      const m = await api.refreshGoogle(moment.id);
+      follow(m); onGoogle?.(m);
+      googleNote = m.placesError ?? (m.google?.placeId ? null : "Google has nothing by that name near this spot.");
+    } catch (e) { googleNote = e.message; }
+    finally { googleBusy = false; }
+  }
+
   // Stars belong to a place and not to a photo: put somewhere else, it does not
   // take the last place's along. And Google is asked about the place that was
   // saved, so there is nothing to ask while it is being changed.
@@ -95,7 +149,7 @@
   });
 
   function addTag(raw) {
-    const v = raw.trim().toLowerCase().replace(/[,#]/g, "");
+    const v = asTag(raw);
     if (v && !tags.includes(v)) tags = [...tags, v];
     tagDraft = "";
   }
@@ -107,32 +161,20 @@
   function pickPlace(p) { if (!p) { placeId = null; return; } placeId = p.placeId ?? null; google = p.google ?? null; }
   function toggleGallery(id) { inGalleries = inGalleries.includes(id) ? inGalleries.filter((x) => x !== id) : [...inGalleries, id]; }
 
-  // True when it is safely kept. `stay`: somebody is on their way to the next one.
-  async function save({ stay = false } = {}) {
-    saving = true; error = null;
-    try {
-      const hasLat = lat !== "" && lat !== null, hasLng = lng !== "" && lng !== null;
-      if (hasLat !== hasLng) throw new Error("Give both latitude and longitude, or neither.");
-      if (pending) {
-        const locEdited = String(lat) !== String(moment.lat ?? "") || String(lng) !== String(moment.lng ?? "");
-        await onSaveLocal?.({ captions: written, place, tags, galleries: inGalleries, lat: hasLat ? +lat : null, lng: hasLng ? +lng : null, mapsUrl: hasLat ? mapsUrl ?? null : null, placeId: hasLat ? placeId ?? null : null, t, locEdited: moment.locEdited || locEdited, timeEdited: moment.timeEdited || t !== moment.t });
-        return true;
-      }
-      const body = { captions: written, place, tags, t, lat: hasLat ? +lat : null, lng: hasLng ? +lng : null, mapsUrl: hasLat ? mapsUrl ?? null : null, placeId: hasLat ? placeId ?? null : null };
-      let saved = await api.patch(moment.id, body);
-      const before = new Set(moment.galleries ?? []), after = new Set(inGalleries);
-      for (const gid of after) if (!before.has(gid)) await api.patchGallery(gid, { add: [moment.id] });
-      for (const gid of before) if (!after.has(gid)) await api.patchGallery(gid, { remove: [moment.id] });
-      saved = { ...saved, galleries: [...inGalleries] };
-      onSaved?.(saved);
-      if (!stay) onClose?.();
-      return true;
-    } catch (e) { error = e.message; return false; } finally { saving = false; }
+  // Everything the server would refuse, said here: by the time it answered there
+  // would be no sheet to say it on.
+  const trouble = () => (spot.lat === null) !== (spot.lng === null) ? "Give both latitude and longitude, or neither."
+    : said.spot && spot.lat !== null && !(Math.abs(spot.lat) <= 90 && Math.abs(spot.lng) <= 180) ? "Latitude goes from -90 to 90, and longitude from -180 to 180." : null;
+  function save() {
+    if ((error = trouble())) return false;
+    if (dirty) onSave?.($state.snapshot(said));
+    return true;
   }
+  const done = () => { if (save()) onClose?.(); };
+  const step = (to) => { if (to && save()) onStep?.(to); };
   async function remove() {
-    saving = true; error = null;
-    try { if (!pending) await api.remove(moment.id); onDeleted?.(moment.id); }
-    catch (e) { error = e.message; } finally { saving = false; }
+    busy = true; error = null;
+    try { await onDelete?.(); } catch (e) { error = e.message; } finally { busy = false; }
   }
   // Every way out comes through here, the phone's back gesture included.
   // Escape used to throw away whatever had just been typed, without a word.
@@ -143,16 +185,19 @@
     onClose?.();
     return true;
   }
-  async function step(id) { if (!id || saving) return; if (!dirty || await save({ stay: true })) onStep?.(id); }
 
   function keys(e) {
     if (e.defaultPrevented) return;
     if (e.key === "Escape") { e.preventDefault(); if (asking) asking = null; else leave(); return; }
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (dirty && !saving) save(); return; }
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (dirty) done(); return; }
     if (e.target.closest?.("input, textarea, select, .cap, .picker") || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === "ArrowLeft") step(steps?.prev); else if (e.key === "ArrowRight") step(steps?.next);
   }
-  onMount(() => { const back = document.activeElement; sheet?.focus({ preventScroll: true }); return () => back?.focus?.({ preventScroll: true }); });
+  onMount(() => {
+    const back = document.activeElement;
+    sheet?.focus({ preventScroll: true });
+    return () => { if (own) URL.revokeObjectURL(own); back?.focus?.({ preventScroll: true }); };
+  });
   const facts = $derived([moment.filename, moment.camera, !pending && moment.media.w > 0 && `${moment.media.w}×${moment.media.h}`, moment.uploadedBy && `added by ${moment.uploadedBy}`].filter(Boolean));
 </script>
 
@@ -163,9 +208,9 @@
 <div class="sheet" role="dialog" aria-modal="true" aria-label="Edit photo" tabindex="-1" bind:this={sheet}>
   <div class="bar">
     {#if steps && steps.of > 1}
-      <button class="btn square quiet" onclick={() => step(steps.prev)} disabled={!steps.prev || saving} aria-label="Previous photo"><Icon name="left" /></button>
-      <button class="btn square quiet" onclick={() => step(steps.next)} disabled={!steps.next || saving} aria-label="Next photo"><Icon name="right" /></button>
-      <span class="count">{steps.at} of {steps.of}</span>
+      <button class="btn square quiet" onclick={() => step(steps.prev)} disabled={!steps.prev} aria-label="Previous photo"><Icon name="left" /></button>
+      <button class="btn square quiet" onclick={() => step(steps.next)} disabled={!steps.next} aria-label="Next photo"><Icon name="right" /></button>
+      <span class="count">{steps.at} of {steps.of}{pending ? ", not up yet" : ""}</span>
     {:else if pending}<span class="count">Waiting to upload</span>{/if}
     <span class="spacer"></span>
     {#if viewerLink}<a class="btn small quiet" href={viewerLink} target="_blank" rel="noopener">See it live<Icon name="out" size={16} /></a>{/if}
@@ -173,12 +218,12 @@
   </div>
 
   <div class="stage">
-    <PhotoFrame {still} media={moment.media} clip={isVideo(moment.media)} {captions} selected={picked} onSelect={(i) => (picked = i)} onStyle={styleCaption} onWrite={() => words?.focus()} />
+    <PhotoFrame {still} media={moment.media} clip={isVideo(moment.media)} {captions} selected={picked} onSelect={(i) => (picked = i)} onStyle={styleCaption} onWrite={() => lines?.focus()} />
   </div>
 
   <div class="fields">
     <div class="group">
-      <label class="field">{captions.length > 1 ? `Caption ${picked + 1} of ${captions.length}` : "Caption"}<textarea rows="2" bind:this={words} value={caption} oninput={(e) => editCaption(e.currentTarget.value)} placeholder="What was this?"></textarea></label>
+      <label class="field">{captions.length > 1 ? `Caption ${picked + 1} of ${captions.length}` : "Caption"}<textarea rows="2" bind:this={lines} value={caption} oninput={(e) => editCaption(e.currentTarget.value)} placeholder="What was this?"></textarea></label>
       {#if captions.some((c) => c.text.trim())}
         <CaptionStyler {captions} selected={picked} onChange={styleCaption} onSelect={(i) => (picked = i)} onAdd={addCaption} onRemove={removeCaption} />
       {/if}
@@ -193,7 +238,7 @@
           {/if}
           {#if !moved}
             {#if googleNote}<span>{googleNote}</span>{/if}
-            <button type="button" class="link" disabled={googleBusy} onclick={refreshGoogle} title="Ask Google about this place again">{googleBusy ? "Asking…" : stars ? "Ask Google again" : "Ask Google about it"}</button>
+            <button type="button" class="link" disabled={googleBusy} onclick={askGoogle} title="Ask Google about this place again">{googleBusy ? "Asking…" : stars ? "Ask Google again" : "Ask Google about it"}</button>
           {/if}
         </p>
       {/if}
@@ -207,7 +252,7 @@
         {#if !placed}{#each nearby as { m, side } (side)}<button type="button" class="btn small near" onclick={() => useLocation(m)} title={`Where the ${side} photo was taken`}><span>{m.place ? `Also at ${m.place}` : `Where the ${side} one was`}</span></button>{/each}{/if}
       </div>
       {#if showMap}
-        <MapPicker lat={numLat} lng={numLng} hint={neighbours.prev ?? neighbours.next} shot={still} {known} {placesEnabled} onChange={(a, b) => { lat = a; lng = b; }} onPlace={(name) => (place = name)} onLink={(u) => (mapsUrl = u)} onPick={pickPlace} />
+        <MapPicker lat={placed ? spot.lat : null} lng={placed ? spot.lng : null} hint={neighbours.prev ?? neighbours.next} shot={still} {known} {placesEnabled} onChange={(a, b) => { lat = a; lng = b; }} onPlace={(name) => (place = name)} onLink={(u) => (mapsUrl = u)} onPick={pickPlace} />
       {/if}
     </div>
 
@@ -234,7 +279,7 @@
     <details class="group">
       <summary>{dayLabel(dayKey(t))}, {clockOf(t)}<Icon name="down" size={17} /></summary>
       <div class="pair">
-        <label class="field">Local time<input type="datetime-local" bind:value={local} /></label>
+        <label class="field">Local time<input type="datetime-local" max="9999-12-31T23:59" bind:value={local} /></label>
         <label class="field">Time zone<select bind:value={offset}>{#each offsets as o (o)}<option value={o}>UTC {o}</option>{/each}</select></label>
       </div>
       {#if moment.tz === "unknown"}<p class="says aside">The zone is a guess: the photo did not say.</p>{/if}
@@ -252,15 +297,15 @@
     {#if asking === "delete"}
       <p class="ask">{pending ? "Take it out of the queue?" : "Delete this photo?"}{#if !pending}<span class="aside">It leaves every gallery. The original file is kept.</span>{/if}</p>
       <button class="btn" onclick={() => (asking = null)}>Keep it</button>
-      <button class="btn alarm" disabled={saving} onclick={remove}>{pending ? "Remove" : "Delete"}</button>
+      <button class="btn alarm" disabled={busy} onclick={remove}>{pending ? "Remove" : "Delete"}</button>
     {:else if asking === "leave"}
       <p class="ask" role="alert">Save what you changed?</p>
       <button class="btn" onclick={() => onClose?.()}>Discard</button>
-      <button class="btn ink" disabled={saving} onclick={() => save()}>{saving ? "Saving…" : "Save"}</button>
+      <button class="btn ink" onclick={done}>Save</button>
     {:else}
-      <button class="btn square quiet" disabled={saving} onclick={() => (asking = "delete")} aria-label={pending ? "Remove from the queue" : "Delete photo"}><Icon name="trash" /></button>
+      <button class="btn square quiet" onclick={() => (asking = "delete")} aria-label={pending ? "Remove from the queue" : "Delete photo"}><Icon name="trash" /></button>
       <span class="spacer"></span>
-      <button class="btn ink" disabled={saving || !dirty} onclick={() => save()}>{saving ? "Saving…" : "Save"}</button>
+      <button class="btn ink" disabled={!dirty} onclick={done}>Save</button>
     {/if}
   </div>
 </div>

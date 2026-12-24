@@ -13,7 +13,7 @@ import { escapeHtml } from "./preview.js";
 import { isLocalIso } from "./time.js";
 import { isGoogleMapsUrl, resolveMapsLink } from "./links.js";
 import { lookupPlace, needsLookup, searchPlaces, fetchPlaceDetails, isStale, isPlaceId } from "./places.js";
-import { validateStyle, validateCaptions, captionsOf, normalizeStyle, styleOf, MAX_CAPTION_TEXT } from "./caption.js";
+import { validateStyle, validateCaptions, captionsOf, mirror, normalizeStyle, styleOf, MAX_CAPTION_TEXT } from "./caption.js";
 import { slugProblem, cleanSlug } from "./slug.js";
 import { clientIp, makeLimiter } from "./views.js";
 import { walkBetween, MAX_WALK_M } from "./walk.js";
@@ -220,13 +220,10 @@ app.get(`${BASE}/api/tracks`, async (c) => c.json(await c.get("lib").tracks()));
 app.get(`${BASE}/api/galleries`, async (c) => c.json(await galleryViews(await c.get("lib").galleries())));
 
 // ---- moments -------------------------------------------------------------
-// Captions. The `captions` list is the truth; `caption` and `captionStyle` are
-// kept in step with its first entry, so everything that wants one line of text
-// -- alt text, list titles, a phone still running an older bundle -- keeps
-// working. Reconciling needs the moment as it stands (editing the first line of
-// a photo with three captions must not drop the other two), so this returns a
-// function to apply where that moment is in hand.
-const mirror = (captions) => ({ captions, caption: captions[0]?.text ?? "", captionStyle: captions[0] ? styleOf(captions[0]) : null });
+// Captions. The `captions` list is the truth, and `mirror` keeps the one-line
+// fields in step with it. Reconciling needs the moment as it stands (editing
+// the first line of a photo with three captions must not drop the other two),
+// so this returns a function to apply where that moment is in hand.
 function captionFields(patch) {
   if ("captions" in patch) {
     const v = validateCaptions(patch.captions);

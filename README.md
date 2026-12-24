@@ -26,7 +26,7 @@ with Google and the journal is yours. Live at
 - **How many looked at each photo** — a small eye at the foot of the story, counted once per visitor per photo per day, storing nothing that could identify anybody. The creator's library marks the best-watched picture.
 - **Videos** — transcoded to H.264 with a poster frame.
 - **Offline** — whatever you looked at reopens without a signal.
-- **Uploads that survive bad networks** — a queue in IndexedDB, with retries.
+- **Nothing is lost to a bad network** — photos, and what is written about them, are kept on the device and sent again until the server has them. Nobody waits for it to go on to the next one.
 - **Anyone can make their own** — Google sign-in at `/creator`, one journal per person on one volume.
 
 ## How to navigate

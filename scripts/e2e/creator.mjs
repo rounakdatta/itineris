@@ -232,7 +232,7 @@ export async function editor({ ok, start }) {
   await p.press(".sheet .gal", "Singapore, March 2026");
   await p.press(".sheet .foot .btn", "Save");
   ok("saved, it is put away", await p.gone(".sheet"));
-  const after = (await w.photos()).find((m) => m.id === "m003");
+  const after = await w.told("m003", (m) => m.place === "Lau Pa Sat" && m.galleries.join() === friends);
   ok("...and all of it was kept", after.galleries.join() === friends && after.mapsUrl === GMAPS_CID && after.place === "Lau Pa Sat" && after.captions.length === 2 && JSON.stringify(after.captions[0]) === JSON.stringify({ text: "Satay by the water", x: 0.5, y: 0.77, rot: -8, font: "editorial", size: "m", bg: "dark", ink: "light", align: "center" }) && after.captions[1].font === "retro", JSON.stringify([after.galleries, after.place, after.captions]));
   ok("...the first of them still naming the photo wherever one line is all there is room for", after.caption === "Satay by the water" && after.captionStyle.font === "editorial");
 
@@ -247,7 +247,7 @@ export async function editor({ ok, start }) {
 
   // Writing up a whole trip: on to the next with nothing to close or confirm.
   await p.press('.cell[data-id="m004"]'); await p.seen(".sheet"); await p.fill(".sheet textarea", "Kopi, then kopi"); await p.press('[aria-label="Next photo"]');
-  ok("the next photo keeps what was written on the last", await p.until(() => !/Kopi, then kopi/.test(document.querySelector(".sheet textarea").value)) && (await w.photos()).find((m) => m.id === "m004").caption === "Kopi, then kopi");
+  ok("the next photo keeps what was written on the last", await p.until(() => !/Kopi, then kopi/.test(document.querySelector(".sheet textarea").value)) && (await w.told("m004", (m) => m.caption)).caption === "Kopi, then kopi");
   await p.back();
   ok("Back with nothing unsaved just closes it, and the app is still there", (await p.gone(".sheet")) && (await p.has(".cell")));
 
@@ -297,7 +297,7 @@ export async function queue({ ok, start, expect }) {
   ok("...with pictures made on the device", await p.until(() => { const im = [...document.querySelectorAll(".arrivals .tile img")]; return im.length === 2 && im.every((i) => i.complete && i.naturalWidth > 0); }));
   await p.shot("1-offline");
   await p.press(".arrivals .tile .pick", "Edit queued photo q1.jpg"); await p.seen(".sheet");
-  ok("one that has not left yet can be written on like any other", /^Waiting to upload/.test(await p.text(".sheet .bar")), await p.text(".sheet .bar"));
+  ok("one that has not left yet can be written on like any other", (await p.text(".sheet .count")) === "1 of 2, not up yet", await p.text(".sheet .bar"));
   await p.fill(".sheet textarea", "Tagged before it ever left the phone");
   await p.fill('.sheet input[aria-label="Add a tag"]', "queued"); await p.key("Enter");
   await p.press(".sheet .foot .btn", "Save");
@@ -325,6 +325,52 @@ export async function queue({ ok, start, expect }) {
   ok("...and nothing is left behind", !(await p.has(".queue")) && (await p.count(".cell")) === 22);
   await choose(p, "Add photos", [files[0]]);
   ok("the same photo twice is one photo, and it says why nothing came", await p.until(() => /Nothing new.*already here/.test(document.querySelector(".arrivals")?.textContent ?? ""), 20000) && (await w.photos()).length === had + 2, await p.text(".arrivals .top"));
+}
+
+// Forty photos to write up, on a train. Nobody waits for the line to go on to
+// the next one, and nothing that was written is lost to it.
+export async function train({ ok, start, expect }) {
+  expect(/\/creator\/api\/|http 50\d|ERR_CONNECTION_REFUSED|ERR_CONNECTION_RESET|ERR_EMPTY_RESPONSE|status of 50\d/);
+  const w = await start(), p = await w.create(), { state } = w.edge; noBoxes(p, ok);
+  const box = ".sheet textarea", typed = () => p.page.$eval(box, (t) => t.value), line = () => p.text("header .state");
+  await p.ask(() => navigator.serviceWorker.ready);
+  await p.reload(".cell");   // from the second time on, the app is on the device
+  const [a, b, c] = await p.page.$$eval(".cell", (es) => es.map((e) => e.dataset.id));
+
+  state.slow = /^PATCH/; state.lag = 4000;
+  await p.press(`.cell[data-id="${a}"]`); await p.fill(box, "One, on a slow line");
+  let t0 = Date.now(); await p.press('[aria-label="Next photo"]');
+  const next = (await p.until((s) => document.querySelector(s).value !== "One, on a slow line", 3000, box)) && Date.now() - t0;
+  ok("on a slow line the next photo is there at once", next && next < 1000 && !/slow line/.test((await w.photos()).find((m) => m.id === a).caption), `${next} ms`);
+  await p.fill(box, "Two, before the first had arrived"); await p.press(".sheet .foot .btn", "Save");
+  ok("...and so is the wall", await p.gone(".sheet", 1000));
+  await p.press(`.cell[data-id="${a}"]`);
+  ok("opened again before the server has it, it still says what was written", (await typed()) === "One, on a slow line", await typed());
+  await p.key("Escape");
+  const [one, two] = await Promise.all([w.told(a, (m) => /slow line/.test(m.caption), 15000), w.told(b, (m) => /before the first/.test(m.caption), 15000)]);
+  ok("each on its own photo, in the end", one.caption === "One, on a slow line" && two.caption === "Two, before the first had arrived", JSON.stringify([one.caption, two.caption]));
+  ok("...and nothing was said about it meanwhile, because nothing was wrong", !(await p.has("header .state")), await line());
+  state.slow = null;
+
+  state.down = true;
+  await p.press(`.cell[data-id="${c}"]`); await p.fill(box, "Written in the tunnel"); await p.press(".sheet .foot .btn", "Save");
+  ok("with nobody answering it is put away all the same", await p.gone(".sheet", 1000));
+  ok("...and the page says where it is", await p.until(() => /^The server is not answering\. What you changed is kept on this device\./.test(document.querySelector("header .state")?.textContent ?? "")), await line());
+  await p.shot("1-kept");
+  await p.reload(".cell"); await p.press(`.cell[data-id="${c}"]`);
+  ok("a reload does not lose it", (await typed()) === "Written in the tunnel", await typed());
+  await p.key("Escape");
+  state.down = false;
+  if (await p.has("header .state .link")) await p.press("header .state .link", "Try again").catch(() => { /* it had already begun */ });
+  ok("out of the tunnel, it is saved", (await w.told(c, (m) => /tunnel/.test(m.caption), 15000)).caption === "Written in the tunnel");
+  ok("...and there is nothing more to say", await p.gone("header .state"), await line());
+
+  // Added from halfway down, they used to turn up where nobody was looking.
+  await p.ask(() => scrollTo(0, document.body.scrollHeight)); await sleep(300);
+  const down = await p.ask(() => scrollY);
+  await choose(p, "Add photos", [await jpeg(w, "late.jpg", { date: "2026:03:19 10:00:00", offset: "+08:00", lat: 1.29, lng: 103.85, seed: 11 })]);
+  ok("photos added from the foot of the wall are on the screen when they arrive", down > 400 && await p.until(() => { const r = document.querySelector(".arrivals")?.getBoundingClientRect(); return r && r.top >= 0 && r.top < innerHeight / 2; }), `${down}px down`);
+  await p.shot("2-added");
 }
 
 export async function video({ ok, start, note }) {

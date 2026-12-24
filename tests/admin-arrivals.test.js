@@ -11,7 +11,7 @@ import AddPhotos from "../admin/AddPhotos.svelte";
 
 const item = (o) => ({ id: o.id, name: o.name ?? o.id + ".jpg", type: o.type ?? "image/jpeg", size: 1, file: null, thumb: null, exif: {}, meta: { tags: o.tags ?? [], galleries: o.galleries ?? [], lat: o.lat ?? null, lng: o.lng ?? null }, state: o.state ?? "waiting", attempts: o.attempts ?? 0, error: o.error ?? null, progress: o.progress ?? 0 });
 const photo = (id, o = {}) => ({ id, t: "2026-03-14T08:40:00+08:00", place: "", tags: [], galleries: [], lat: 1.29, lng: 103.85, media: { src: `media/${id}.webp`, w: 3, h: 4 }, ...o });
-const fakeOutbox = () => ({ add: vi.fn(), retryNow: vi.fn(), remove: vi.fn(), updateMeta: vi.fn(async () => {}) });
+const fakeOutbox = () => ({ add: vi.fn(), retryNow: vi.fn(), remove: vi.fn() });
 const q = (o = {}) => ({ items: [], blocked: false, flushing: false, online: true, ready: true, reading: 0, ...o });
 const show = (props) => render(Arrivals, { outbox: fakeOutbox(), queue: q(), ...props });
 const press = (name) => fireEvent.click(screen.getByRole("button", { name }));
@@ -20,9 +20,9 @@ beforeEach(() => vi.clearAllMocks());
 
 describe("Arrivals: on their way up", () => {
   it("offline: says so, counts the photos, tiles are tappable, and Retry waits for a network", async () => {
-    const outbox = fakeOutbox(), onEdit = vi.fn();
+    const outbox = fakeOutbox(), onOpen = vi.fn();
     const items = [item({ id: "a", tags: ["food"] }), item({ id: "b" })];
-    const { rerender } = show({ outbox, onEdit, queue: q({ items }) });
+    const { rerender } = show({ outbox, onOpen, queue: q({ items }) });
     await press("Retry now");
     expect(outbox.retryNow).toHaveBeenCalled();
     await rerender({ queue: q({ online: false, items }) });
@@ -30,7 +30,7 @@ describe("Arrivals: on their way up", () => {
     // The queue will not try without a network, so the button did nothing.
     expect(screen.queryByRole("button", { name: "Retry now" })).toBeNull();
     await press("Edit queued photo a.jpg");
-    expect(onEdit).toHaveBeenCalledWith("a");
+    expect(onOpen).toHaveBeenCalledWith("a");
     await press("Remove b.jpg from the queue");
     expect(outbox.remove).toHaveBeenCalledWith("b");
     expect(screen.getByText("food")).toBeInTheDocument();
@@ -100,8 +100,9 @@ describe("Arrivals: where they were", () => {
     const { rerender } = show({ onPlace, fresh: [up, photo("p2")], queue: q({ items: [item({ id: "a", lat: 1.29, lng: 103.85 }), b] }) });
     await press("Use my location"); await flush();
     expect(onPlace).toHaveBeenCalledTimes(1);
+    // Only the ones with nowhere to be. App tells the queue about the rest.
     const [what, where] = onPlace.mock.calls[0];
-    expect(what.items.map((i) => i.id)).toEqual(["b"]); expect(what.moments.map((m) => m.id)).toEqual(["p1"]);
+    expect(what.map((m) => m.id)).toEqual(["p1"]);
     expect(where).toMatchObject({ lat: 37.7614, lng: -122.4118 });
     await rerender({ fresh: [photo("p1"), photo("p2")], queue: q() });
     expect(screen.getByRole("heading", { name: "Placed 2 photos at your location (±9 m)" })).toBeInTheDocument();
@@ -115,7 +116,7 @@ describe("Arrivals: where they were", () => {
     expect(screen.queryByLabelText("Search a place")).toBeNull();
     await press("Pin it to a place");
     await press("Yamo"); await flush();
-    expect(onPlace).toHaveBeenCalledWith({ items: [], moments: [expect.objectContaining({ id: "p1" })] }, expect.objectContaining({ placeId: "ChIJyamo", name: "Yamo", lat: 37.7619 }));
+    expect(onPlace).toHaveBeenCalledWith([expect.objectContaining({ id: "p1" })], expect.objectContaining({ placeId: "ChIJyamo", name: "Yamo", lat: 37.7619 }));
   });
   it("a place that would not stick says so instead of claiming it did", async () => {
     show({ onPlace: async () => { throw new Error("the server is not answering"); }, known, fresh: [photo("p1", { lat: null, lng: null })] });

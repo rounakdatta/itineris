@@ -15,7 +15,7 @@
   // `waiting`: everything there is, when no gallery has ever been made.
   // `made`: the gallery they have just been put in.
   let { outbox, queue, fresh = [], waiting = [], already = 0, galleries = [], made = null, known = [], placesEnabled = false,
-    onEdit, onOpen, onPlace, onMade, onInto, onDone } = $props();
+    onOpen, onPlace, onMade, onInto, onDone } = $props();
 
   const items = $derived(queue?.items ?? []);
   const total = $derived(items.length);
@@ -63,16 +63,16 @@
   // Phones take the location out of a photo they hand to a website, so placing
   // them is the main chore, and it is nearly always one place for the lot.
   const noGps = (i) => !Number.isFinite(i.meta?.lat) || !Number.isFinite(i.meta?.lng);
-  const lostQ = $derived(items.filter((i) => i.state !== "rejected" && noGps(i)));
-  const lostM = $derived(fresh.filter((m) => !Number.isFinite(m.lat) || !Number.isFinite(m.lng)));
-  const lost = $derived(lostQ.length + lostM.length);
+  const landed = $derived(fresh.filter((m) => !Number.isFinite(m.lat) || !Number.isFinite(m.lng)));
+  const lost = $derived(items.filter((i) => i.state !== "rejected" && noGps(i)).length + landed.length);
   const whole = $derived(items.length + fresh.length);
   let placing = $state(false);
   let locating = $state(false);
   let note = $state(null);
   async function place(p, said) {
     const n = lost;
-    try { await onPlace?.({ items: lostQ, moments: lostM }, p); note = said ?? `${photos(n)} at ${p.name || "that spot"}`; placing = false; }
+    // App tells the queue, which knows about the ones still being read as well.
+    try { await onPlace?.(landed, p); note = said ?? `${photos(n)} at ${p.name || "that spot"}`; placing = false; }
     catch (e) { note = e.message; }
   }
   // Usually uploaded from where they were taken.
@@ -93,7 +93,8 @@
     let changed = false;
     for (const [id, u] of live) if (!alive.has(id)) { URL.revokeObjectURL(u); live.delete(id); changed = true; }
     if (typeof URL.createObjectURL === "function") {
-      for (const i of items) if (!live.has(i.id) && (i.thumb ?? i.file)) { live.set(i.id, URL.createObjectURL(i.thumb ?? i.file)); changed = true; }
+      // No picture could be made of it: then the file will not draw either.
+      for (const i of items) if (!live.has(i.id) && i.thumb) { live.set(i.id, URL.createObjectURL(i.thumb)); changed = true; }
     }
     if (changed) urls = new Map(live);
   });
@@ -137,7 +138,7 @@
         {/each}
         {#each items as it (it.id)}
           <div class="tile {it.state}">
-            <button class="pick" onclick={() => onEdit?.(it.id)} aria-label={`Edit queued photo ${it.name}`} title={it.error ?? it.name}>
+            <button class="pick" onclick={() => onOpen?.(it.id)} aria-label={`Edit queued photo ${it.name}`} title={it.error ?? it.name}>
               {#if urls.get(it.id)}<img src={urls.get(it.id)} alt="" draggable="false" />{:else}<span class="noimg" aria-hidden="true"><Icon name={isClip(it) ? "play" : "camera"} size={24} /></span>{/if}
               {#if isClip(it)}<span class="vid" aria-hidden="true"><Icon name="play" size={11} /></span>{/if}
               {#if it.state === "uploading"}<span class="bar"><span style:width="{Math.round((it.progress ?? 0) * 100)}%"></span></span>

@@ -56,3 +56,5 @@ if (typeof globalThis.ResizeObserver === "undefined") {
     disconnect() {}
   };
 }
+// jsdom has no window to scroll, and says so every time it is asked.
+globalThis.scrollTo = () => {};
