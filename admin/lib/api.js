@@ -8,7 +8,7 @@ export const BASE = "/creator";
 // whether asking again could help: 0 is nobody, because the line is down or the
 // server is. The browser's own words for that are "Failed to fetch".
 const no = (message, status) => Object.assign(new Error(message), { status });
-const DOWN = "The server is not answering.";
+export const DOWN = "The server is not answering.";
 const J = async (asked) => {
   let r;
   try { r = await asked; } catch { throw no(DOWN, 0); }
@@ -51,6 +51,7 @@ export const api = {
       const fd = new FormData();
       fd.append("files", item.file, item.name);
       fd.append("meta", JSON.stringify(item.metaForServer ?? {}));
+      fd.append("uploadId", item.id);
       const x = new XMLHttpRequest();
       x.open("POST", "/creator/api/upload");
       // A video is transcoded before the server answers: give it the time (the queue retries; the server dedups).

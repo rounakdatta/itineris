@@ -184,6 +184,7 @@
   // already written stays.
   async function placeThese(ms, p) {
     const spot = { lat: p.lat, lng: p.lng, mapsUrl: p.mapsUrl ?? null, placeId: p.placeId ?? null };
+    await edits.settle(ms.map((m) => m.id));
     await outbox.say(({ meta }) => unplaced(meta) && { spot, ...(p.name && !meta.place ? { place: p.name } : {}) });
     const named = ms.filter((m) => m.place?.trim()).map((m) => m.id), bare = ms.filter((m) => !m.place?.trim()).map((m) => m.id);
     if (bare.length) await api.bulk(bare, { ...spot, ...(p.name ? { place: p.name } : {}) });
@@ -193,7 +194,7 @@
   async function placeSelectionAtShared() {
     if (shared?.status !== "ready" || !selection.size) return;
     try {
-      await edits.flush();
+      await edits.settle([...selection]);
       await api.bulk([...selection], { lat: shared.lat, lng: shared.lng, ...(shared.name ? { place: shared.name } : {}), mapsUrl: shared.mapsUrl, ...(shared.placeId ? { placeId: shared.placeId } : {}) });
       await refresh(); exitSelect();
     } catch (e) { error = e.message; }
@@ -210,15 +211,16 @@
     catch (e) { error = e.message; }
   }
   function arrived(res, item, unheard) {
-    const landed = res.created ?? [], id = landed[0]?.id ?? res.duplicates[0].id;
-    // Taken out of the queue when it was halfway up.
-    if (item.gone) { for (const m of landed) drop(m.id).catch((e) => (error = e.message)); return; }
+    if (takenBack.has(item.id)) { refresh(); return; }
+    // One that got there on an earlier try, unheard, is as new as any.
+    const here = res.duplicates ?? [], mine = here.filter((m) => m.uploadId === item.id);
+    const landed = [...(res.created ?? []), ...mine], id = landed[0]?.id ?? here[0].id;
     for (const m of landed) since.set(m.id, asked);
     const seen = subject;
     library = [...library.filter((m) => !landed.some((x) => x.id === m.id)), ...landed.map((m) => ({ ...m, tags: m.tags ?? [], galleries: item.meta.galleries ?? [], views: 0 }))].sort(byTime);
     // Deleted and added again, it is the same photo with the same id.
     freshIds = [...new Set([...freshIds, ...landed.map((m) => m.id)])];
-    already += res.duplicates?.length ?? 0;
+    already += here.length - mine.length;
     if (some(unheard)) edits.say(id, unheard);
     if (opened?.id === item.id) opened = { ...opened, id, seen };
     readSoon();
@@ -238,7 +240,7 @@
   }
   async function intoGallery(g) {
     const ids = fresh.filter(alone).map((m) => m.id);
-    try { await edits.flush(); await bring(ids.length ? await api.patchGallery(g.id, { add: ids }) : g, false); }
+    try { await edits.settle(ids); await bring(ids.length ? await api.patchGallery(g.id, { add: ids }) : g, false); }
     catch (e) { error = e.message; }
   }
   function seenOff() { freshIds = []; already = 0; made = null; }
@@ -251,6 +253,9 @@
   // than its answer.
   let asked = 0, had = 0;
   const since = new Map();             // photo id -> the last read asked for before it changed
+  // Taken out of the queue. It may have been halfway up, or there already, with
+  // the answer lost: whatever turns up under one of these names is taken down.
+  const takenBack = new Set();
   async function refresh() {
     const n = ++asked;
     try {
@@ -261,8 +266,9 @@
       // page by now is never older than that.
       if (cached && had) return;
       had = n;
-      const newer = (m) => since.get(m.id) >= n;
-      library = [...lib.moments.filter((m) => !newer(m)), ...library.filter(newer)].sort(byTime);
+      const newer = (m) => since.get(m.id) >= n, unwanted = lib.moments.filter((m) => takenBack.has(m.uploadId));
+      library = [...lib.moments.filter((m) => !newer(m) && !unwanted.includes(m)), ...library.filter(newer)].sort(byTime);
+      for (const { id, uploadId } of unwanted) { takenBack.delete(uploadId); drop(id).catch((e) => { takenBack.add(uploadId); error = e.message; }); }
       for (const [id, at] of since) if (at < n) since.delete(id);
       tracks = lib.tracks; galleries = lib.galleries;
       if (made) made = { ...made, gallery: galleries.find((g) => g.id === made.gallery.id) ?? made.gallery };
@@ -286,7 +292,9 @@
     error = null;
     try { me = await api.me(); } catch (e) { error = e.message; return; }
     if (!me.signedIn) return;
+    // Neither queue moves before it is known whose page this is.
     stopEdits = edits.start(me.email);
+    outbox.start(me.email);
     await refresh();
     // Not sooner: an answer about a photo that is not on the page yet is lost,
     // and the photo with it until the next read.
@@ -299,7 +307,7 @@
     edits.subscribe((snap) => { unsaid = snap; });
     edits.onHeard = heard;
     outbox.onUploaded = arrived;
-    outbox.start();
+    outbox.onRemoved = (it) => { takenBack.add(it.id); readSoon(); };
     const up = () => { online = true; if (fromCache || unread) refresh(); }, down = () => (online = false);
     const key = (e) => { if (e.key === "Escape" && !e.defaultPrevented && selectMode && !sheetOpen) exitSelect(); };
     window.addEventListener("online", up); window.addEventListener("offline", down); window.addEventListener("keydown", key);
@@ -435,7 +443,7 @@
   </main>
 
   {#if selectMode && selection.size}
-    <BulkBar {chosen} neighbours={chosen.length ? around(moments, chosen[0]) : {}} {galleries} {suggestions} {known} {placesEnabled} settle={() => edits.flush()} onChange={refresh} onExit={exitSelect} />
+    <BulkBar {chosen} neighbours={chosen.length ? around(moments, chosen[0]) : {}} {galleries} {suggestions} {known} {placesEnabled} settle={(ids) => edits.settle(ids)} onChange={refresh} onExit={exitSelect} />
   {/if}
 </div>
 

@@ -149,9 +149,11 @@ describe("no line at all", { timeout: 20_000 }, () => {
     await start(); server.fail.patch = no();
     await opened("Ann"); await fireEvent.input(screen.getByLabelText("Add a tag"), { target: { value: "food" } }); await press("Save");
     await waitFor(() => expect(line()).toMatch(/^The server is not answering\./));
-    server.fail = {};                              // back, and the queue has not noticed yet
     await press("Select"); await fireEvent.click(cell("Ann")); await fireEvent.click(cell("Bea"));
     await press("Tag"); await fireEvent.input(screen.getByLabelText("Tag to add"), { target: { value: "night" } }); await press("Add tag");
+    const bar = screen.getByRole("region", { name: "Chosen photos" });
+    await waitFor(() => expect(bar).toHaveTextContent("The server is not answering.")); expect(api.bulk).not.toHaveBeenCalled();
+    server.fail = {}; await press("Add tag");      // back, and the queue has not noticed yet
     await waitFor(() => expect(on("bea").tags).toEqual(["night"])); await settle();
     expect(on("ann").tags).toEqual(["food", "night"]);
   });
@@ -284,6 +286,39 @@ describe("a photo that lands while somebody is busy with it", { timeout: 20_000 
     await waitFor(() => expect(sheet()).toBeNull());
     land("a.jpg"); await waitFor(() => expect(api.remove).toHaveBeenCalledWith("up-a.jpg")); await settle();
     expect(holds("g1")).toEqual(["bea", "cat"]); expect(screen.queryByLabelText(/a\.jpg/)).toBeNull();
+  });
+  it("...nor when it had got there already, and nobody had heard", async () => {
+    await start();
+    await fireEvent.change(screen.getByLabelText("Filter photos"), { target: { value: "g1" } });
+    server.fail["answer a.jpg"] = true; await choose("a.jpg");
+    await waitFor(() => expect(holds("g1")).toContain("up-a.jpg"));
+    await press("Remove a.jpg from the queue");
+    await waitFor(() => expect(on("up-a.jpg")).toBeFalsy()); await reread();
+    expect(holds("g1")).toEqual(["bea", "cat"]); expect(screen.queryByLabelText(/a\.jpg/)).toBeNull();
+  });
+  it("...while one that was here before stays", async () => {
+    server.moments.push(photo("up-a.jpg", { place: "Dee", uploadId: "last year" }));
+    await start(); await queued("a.jpg"); await press("Remove from the queue"); await press("Remove");
+    land("a.jpg"); await reread(); await settle(50);
+    expect(api.remove).not.toHaveBeenCalled(); expect(cell("Dee")).toBeInTheDocument();
+  });
+  it("the page closed before it was heard of: what is said on the next visit still follows it", async () => {
+    await start();
+    await fireEvent.change(screen.getByLabelText("Filter photos"), { target: { value: "g1" } });
+    server.hold["answer a.jpg"] = gate(); await choose("a.jpg"); await waitFor(() => expect(holds("g1")).toContain("up-a.jpg"));
+    cleanup(); delete server.hold["answer a.jpg"]; server.hold["a.jpg"] = gate(); await start();
+    await fireEvent.click(await screen.findByRole("button", { name: "Edit queued photo a.jpg" }));
+    await write("Hainanese chicken rice"); await fireEvent.click(screen.getByLabelText("Singapore")); await press("Save");
+    land("a.jpg"); await waitFor(() => expect(on("up-a.jpg").caption).toBe("Hainanese chicken rice"));
+    await waitFor(() => expect(holds("g1")).toEqual(["bea", "cat"]));
+    expect(screen.getByLabelText("New photos")).toHaveTextContent("1 new photo");      // and not "nothing new, one was already here"
+  });
+  it("nothing goes up before it is known whose page this is", async () => {
+    await start(); server.hold["a.jpg"] = gate(); await choose("a.jpg"); await waitFor(() => expect(api.uploadOne).toHaveBeenCalled());
+    cleanup(); server.hold = {}; api.uploadOne.mockClear(); api.me.mockImplementationOnce(async () => { throw no(); });
+    render(App); await screen.findByRole("button", { name: "Try again" }); await settle(50);
+    expect(api.uploadOne).not.toHaveBeenCalled();
+    await press("Try again"); await waitFor(() => expect(on("up-a.jpg")).toBeTruthy());
   });
   it("deleted and added again, it is one photo", async () => {
     await start(); await choose("a.jpg"); await waitFor(() => expect(on("up-a.jpg")).toBeTruthy());

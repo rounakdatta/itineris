@@ -8,7 +8,8 @@
 // backoff and a wake-up on the browser's `online` event, until the server
 // confirms each one. A 401 means the tinyauth session expired: the queue pauses
 // and waits for a sign-in rather than burning retries. The server dedups by
-// content hash, so a retry after a lost response is harmless.
+// content hash and remembers what a photo was called here, so a retry after a
+// lost response is harmless, and known for what it is.
 import { readExif } from "./exif.js";
 import { merge, minus, over } from "./said.js";
 import { makeThumb } from "./thumbs.js";
@@ -76,10 +77,10 @@ function hear(it, tell) {
 // What the server has not heard about one that has just landed. A photo that was
 // here already keeps what it says and only learns where it goes, unless it is
 // this very one, from an earlier try whose answer got lost.
-function unheard(res, it, sent, again) {
+function unheard(res, it, sent) {
   const late = minus(it.said, sent);
   if (res.created?.length) return late;
-  return again ? it.said ?? {} : late.into ? { into: late.into } : {};
+  return res.duplicates[0].uploadId === it.id ? it.said ?? {} : late.into ? { into: late.into } : {};
 }
 
 export class Outbox {
@@ -87,6 +88,7 @@ export class Outbox {
     this.upload = upload;
     this.now = now;
     this.isOnline = online;
+    this.account = null;      // whose photos; set by start()
     this.items = [];
     this.blocked = false;     // 401/403: waiting for a sign-in
     this.flushing = false;
@@ -97,6 +99,7 @@ export class Outbox {
     this.current = null;
     this.listeners = new Set();
     this.onUploaded = null;   // (result, item, what the server has not heard about it) => void
+    this.onRemoved = null;    // (item) => void. It may be halfway up, or there already
   }
 
   subscribe(fn) { this.listeners.add(fn); fn(this.snapshot()); return () => this.listeners.delete(fn); }
@@ -104,17 +107,18 @@ export class Outbox {
   emit() { const s = this.snapshot(); for (const fn of this.listeners) fn(s); }
 
   async init() {
-    const stored = await getAll();
+    // Somebody else's stay where they are until they sign in here again: sent
+    // now, they would turn up in the wrong person's library.
+    const stored = (await getAll()).filter((i) => !i.by || i.by === this.account);
     // Anything that was mid-upload when the page died goes back to waiting.
-    this.items = stored.sort((a, b) => a.createdAt - b.createdAt).map((i) => ({ ...i, state: i.state === "uploading" ? "waiting" : i.state, progress: 0,
-      // 0.26 did not write down that it had tried.
-      tried: i.tried ?? (i.attempts > 0 || i.state === "uploading") }));
+    this.items = stored.sort((a, b) => a.createdAt - b.createdAt).map((i) => ({ ...i, state: i.state === "uploading" ? "waiting" : i.state, progress: 0 }));
     this.ready = true;
     this.emit();
   }
 
-  // Wire the wake-ups and load what is already queued.
-  start(win = globalThis) {
+  // Wire the wake-ups and load what they have queued already.
+  start(account, win = globalThis) {
+    this.account = account;
     const back = () => { this.emit(); this.flush(); }, away = () => this.emit(), seen = () => { if (win.document.visibilityState === "visible") this.flush(); };
     win.addEventListener?.("online", back); win.addEventListener?.("offline", away); win.document?.addEventListener?.("visibilitychange", seen);
     this.unwire = () => { win.removeEventListener?.("online", back); win.removeEventListener?.("offline", away); win.document?.removeEventListener?.("visibilitychange", seen); };
@@ -142,7 +146,7 @@ export class Outbox {
       try {
         const [exif, thumb] = await Promise.all([readExif(file).catch(() => ({})), makeThumb(file).catch(() => null)]);
         const item = {
-          id, createdAt: this.now(), name: file.name, type: file.type, size: file.size, file, thumb, exif,
+          id, by: this.account, createdAt: this.now(), name: file.name, type: file.type, size: file.size, file, thumb, exif,
           meta: {
             caption: "", place: placed?.name ?? "", tags: [], galleries: JSON.parse(JSON.stringify([...galleries])),
             lat: placed ? placed.lat : exif.lat ?? null, lng: placed ? placed.lng : exif.lng ?? null, mapsUrl: placed?.mapsUrl ?? null, placeId: placed?.placeId ?? null,
@@ -181,8 +185,8 @@ export class Outbox {
 
   async remove(id) {
     const it = this.items.find((i) => i.id === id);
-    if (it) it.gone = true;   // it may be halfway up: whoever hears of it landing is told
     this.items = this.items.filter((i) => i !== it);
+    if (it) this.onRemoved?.(it);
     this.emit();
     await del(id);
     this.schedule();
@@ -220,15 +224,14 @@ export class Outbox {
         this.emit();
         // What goes up is what has been said by now. Somebody may place it, name
         // it or take it out of a gallery while it is on its way.
-        const sent = it.said, again = it.tried;
-        it.tried = true;
+        const sent = it.said;
         try {
           const res = await this.upload(it, (p) => { it.progress = p; this.emit(); });
           if (res?.created?.length || res?.duplicates?.length) {
             // Handed over in one go, and only then off the device: words said in
             // between had nobody to go to.
             this.items = this.items.filter((x) => x !== it);
-            this.onUploaded?.(res, it, unheard(res, it, sent, again));
+            this.onUploaded?.(res, it, unheard(res, it, sent));
             this.emit();
             await del(it.id);
           } else {

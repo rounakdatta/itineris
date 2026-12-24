@@ -112,13 +112,20 @@ describe("words on their way to the server", () => {
     expect(api.patchGallery.mock.calls).toEqual([["friends", { remove: ["a"] }]]);
   });
 
-  it("said before it is known whose page this is, they wait for that and are not lost", async () => {
-    localStorage.setItem("itineris-said/t@example.com", JSON.stringify({ a: { place: "Rome", tags: ["food"] } }));
-    const e = new Edits({ api, online: () => online });
-    await e.say("a", { place: "Roma" }); await e.say("b", { place: "Naples" });
-    expect(api.patch).not.toHaveBeenCalled(); expect(kept()).toHaveLength(1);
-    stops.push(e.start("t@example.com")); await e.flush();
-    expect(api.patch.mock.calls).toEqual([["a", { place: "Roma", tags: ["food"] }], ["b", { place: "Naples" }]]);
+  it("whoever would be overwritten by them is told why they are not up", async () => {
+    // Several photos are tagged at once, and an older list of tags for one of
+    // them goes up a minute later.
+    api.patch.mockRejectedValue(no("busy", 503));
+    const e = make();
+    await e.say("a", { tags: ["night"] });
+    await expect(e.settle(["a", "b"])).rejects.toThrow("busy");
+    await e.settle(["b"]);                       // nothing is waiting about this one
+    online = false; await expect(e.settle(["a"])).rejects.toThrow("busy");
+    online = true; api.patch.mockResolvedValue({}); await e.settle(["a", "b"]);
+    // What the server will not have is not coming back to overwrite anything.
+    api.patch.mockRejectedValue(no("t must be a time", 400));
+    await e.say("a", { t: "x" }); await e.settle(["a"]);
+    online = false; e.say("b", { place: "Naples" }); await expect(e.settle(["b"])).rejects.toThrow();
   });
 
   it("a tab left open does not say old words again", async () => {

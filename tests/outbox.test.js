@@ -18,7 +18,7 @@ const netErr = () => Object.assign(new Error("network error"), { status: 0 });
 const one = (id, said) => (it) => it.id === id && said;
 // An upload that lands when it is let go.
 const slow = (answer = created) => { const u = vi.fn(() => new Promise((ok, no) => { u.land = () => ok(answer()); u.fail = () => no(netErr()); })); return u; };
-const stored = async () => { const ob = make(vi.fn()); await ob.init(); return ob.items; };
+const stored = async (whose = null) => { const ob = make(vi.fn()); ob.account = whose; await ob.init(); return ob.items; };
 
 let now, online, made;
 const make = (upload) => { const ob = new Outbox({ upload, now: () => now, isOnline: () => online }); made.push(ob); return ob; };
@@ -202,8 +202,8 @@ describe("Outbox", () => {
   });
 
   it("...unless it is this very one, from a try whose answer got lost", async () => {
-    const upload = slow(() => ({ created: [], duplicates: [{ id: "p1" }], errors: [] })), ob = make(upload); await ob.init();
-    const [id] = await ob.add([file()]); await vi.waitFor(() => expect(upload.land).toBeTruthy());
+    let id; const upload = slow(() => ({ created: [], duplicates: [{ id: "p1", uploadId: id }], errors: [] })), ob = make(upload); await ob.init();
+    [id] = await ob.add([file()]); await vi.waitFor(() => expect(upload.land).toBeTruthy());
     await ob.say(one(id, { place: "Rome" }));                            // and here the page dies
     const again = make(upload); await again.init(); upload.land = null;
     const gone = []; again.onUploaded = (_res, _it, unheard) => gone.push(unheard);
@@ -211,18 +211,15 @@ describe("Outbox", () => {
     expect(gone).toEqual([{ place: "Rome" }]);
   });
 
-  it("...or a try that 0.26 made, which did not write down that it had", async () => {
-    const upload = slow(() => ({ created: [], duplicates: [{ id: "p1" }], errors: [] }));
-    online = false; const before = make(upload); await before.init(); const [id] = await before.add([file()]);
-    const [{ tried, said, ...old }] = await stored();   // eslint-disable-line no-unused-vars
-    const db = await new Promise((ok) => { const r = indexedDB.open("itineris-admin", 1); r.onsuccess = () => ok(r.result); });
-    await new Promise((ok) => { const t = db.transaction("outbox", "readwrite"); t.objectStore("outbox").put({ ...old, attempts: 1 }); t.oncomplete = ok; }); db.close();
-    online = true; const ob = make(upload); await ob.init();
-    await ob.say(one(id, { place: "Rome" }));
-    const heard = []; ob.onUploaded = (_res, _it, unheard) => heard.push(unheard);
-    ob.flush(); await vi.waitFor(() => expect(upload.land).toBeTruthy()); upload.land(); await ob.idle();
-    expect(heard).toEqual([{ place: "Rome" }]);
+  it("somebody else's photos wait for them, and do not go up with yours", async () => {
+    const upload = vi.fn(async () => created()), nowhere = new EventTarget(), names = (ob) => ob.items.map((i) => i.name);
+    online = false; const ada = make(upload); await ada.start("ada@example.com", nowhere); await ada.add([file("ada.jpg")]); ada.stop();
+    online = true; const bo = make(upload); await bo.start("bo@example.com", nowhere);
+    expect(names(bo)).toEqual([]); expect(upload).not.toHaveBeenCalled(); bo.stop();
+    const back = make(upload); await back.start("ada@example.com", nowhere);
+    expect(upload.mock.calls.map(([it]) => it.name)).toEqual(["ada.jpg"]);
   });
+
   it("all of them means the ones still being read as well", async () => {
     // Told one after another, a gallery made of "all of these" went without
     // every photo that was still being read off the device.
@@ -240,10 +237,10 @@ describe("Outbox", () => {
 
   it("taken out halfway up, it stays out: here, on the device, and for whoever hears of it", async () => {
     const upload = slow(), ob = make(upload); await ob.init();
-    const gone = []; ob.onUploaded = (_res, it) => gone.push([it.name, it.gone]);
+    const heard = []; ob.onRemoved = (it) => heard.push(`${it.name} is out`); ob.onUploaded = (_res, it) => heard.push(`${it.name} is up`);
     const [a] = await ob.add([file("a.jpg")]); await vi.waitFor(() => expect(upload.land).toBeTruthy());
     await ob.remove(a); upload.land(); await ob.idle();
-    expect(gone).toEqual([["a.jpg", true]]);
+    expect(heard).toEqual(["a.jpg is out", "a.jpg is up"]);
     // The try that fails used to write it back to the device.
     upload.fail = null; const [b] = await ob.add([file("b.jpg")]); await vi.waitFor(() => expect(upload.fail).toBeTruthy());
     await ob.remove(b); upload.fail(); await ob.idle();
@@ -251,11 +248,11 @@ describe("Outbox", () => {
   });
 
   it("stopped, it lets the one on its way get there and starts nothing else", async () => {
-    const upload = slow(), ob = make(upload); await ob.start(new EventTarget());
+    const upload = slow(), ob = make(upload); await ob.start("t@example.com", new EventTarget());
     const [, b] = await ob.add([file("a.jpg"), file("b.jpg")]); await vi.waitFor(() => expect(upload.land).toBeTruthy());
     ob.stop(); upload.land(); await ob.idle(); await ob.flush();
     expect(upload).toHaveBeenCalledTimes(1);
-    expect((await stored()).map((i) => i.id)).toEqual([b]);              // and that one waits for the next visit
+    expect((await stored("t@example.com")).map((i) => i.id)).toEqual([b]);   // and that one waits for the next visit
   });
 
   it("schedules a wake-up for the earliest backoff", async () => {

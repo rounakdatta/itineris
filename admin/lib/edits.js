@@ -9,6 +9,7 @@
 //
 // Kept beside the photos' queue and not in it: a server rolled back to a
 // version that has never heard of this would show every caption as a photo.
+import { DOWN } from "./api.js";
 import { backoff, isOnline } from "./outbox.js";
 import { merge, minus, some } from "./said.js";
 
@@ -24,6 +25,7 @@ export class Edits {
     this.unkept = false;      // no room on the device: this page is all that has them
     this.blocked = false;     // signed out: nothing goes until they are back in
     this.refused = new Map(); // photo id -> why it will not do
+    this.trouble = null;      // what went wrong with the last of them that will be tried again
     this.attempts = 0;
     this.busy = false;
     this.current = null;      // the round being sent, for whoever has to wait for it
@@ -39,14 +41,14 @@ export class Edits {
   // What the device holds is what counts: another tab may have said more, or
   // had some of it heard, and a tab left open must not say old words again.
   #read() {
-    if (this.key && !this.unkept) try { this.said = JSON.parse(localStorage.getItem(this.key)) ?? {}; } catch { /* what this page remembers */ }
+    if (!this.unkept) try { this.said = JSON.parse(localStorage.getItem(this.key)) ?? {}; } catch { /* what this page remembers */ }
     // An entry that says nothing could never be struck off, and flush() would ask
     // about it for ever.
     return (this.said = Object.fromEntries(Object.entries(this.said).filter(([, said]) => says(said))));
   }
   #write(said) {
     this.said = said;
-    if (this.key) try { if (some(said)) localStorage.setItem(this.key, JSON.stringify(said)); else localStorage.removeItem(this.key); this.unkept = false; }
+    try { if (some(said)) localStorage.setItem(this.key, JSON.stringify(said)); else localStorage.removeItem(this.key); this.unkept = false; }
     catch { this.unkept = true; }
     this.emit();
   }
@@ -54,10 +56,8 @@ export class Edits {
   // Ids mean something in one person's library only. What was kept is there at
   // once; the first flush() is for whoever has the library. Returns how to stop.
   start(account, win = globalThis) {
-    const early = this.said;   // a photo can land before it is known whose page this is
     this.key = `itineris-said/${account}`;
-    const kept = this.#read();
-    this.#write({ ...kept, ...Object.fromEntries(Object.entries(early).map(([id, said]) => [id, merge(kept[id], said)])) });
+    this.#read(); this.emit();
     const go = () => { this.flush(); }, seen = () => { if (win.document?.visibilityState === "visible") go(); };
     const elsewhere = (e) => { if (e.key === this.key) { this.#read(); this.emit(); } };
     win.addEventListener?.("online", go); win.addEventListener?.("storage", elsewhere); win.document?.addEventListener?.("visibilitychange", seen);
@@ -83,13 +83,21 @@ export class Edits {
     this.busy = true; clearTimeout(this.timer);
     return (this.current = this.#round());
   }
+  // For whoever is about to tell several of them something at once. What was said
+  // about them one by one has to be up by then: sent after that, it would be the
+  // last word.
+  async settle(ids) {
+    await this.flush();
+    if (ids.some((id) => this.said[id] && !this.refused.has(id))) throw this.trouble ?? new Error(DOWN);
+  }
   async #round() {
     const later = new Set();
     for (let id; (id = Object.keys(this.#read()).find((x) => !this.refused.has(x) && !later.has(x)));) {
       try { await this.#send(id); }
       catch (e) {
+        if (e.status >= 400 && e.status < 500 && ![401, 403, 408, 429].includes(e.status)) { this.refused.set(id, e.message); continue; }
+        this.trouble = e;
         if (e.status === 401 || e.status === 403) { this.blocked = true; break; }
-        if (e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429) { this.refused.set(id, e.message); continue; }
         later.add(id);
         if (!e.status) break;   // nobody there at all; otherwise the others still get their turn
       }

@@ -3,8 +3,9 @@
 // or refused, because the bugs are in what somebody does in the meantime.
 //
 //   server.hold["a.jpg"] = gate()        that upload; also "read a.jpg" (off the
-//   server.hold.patch = gate()           device), library, patch, patchGallery,
-//   server.fail.patch = no(...)          createGallery. The same names fail.
+//   server.hold.patch = gate()           device), "answer a.jpg" (it got there),
+//   server.fail.patch = no(...)          library, patch, patchGallery,
+//                                        createGallery. The same names fail.
 import { vi } from "vitest";
 
 export const gate = () => { let open; const until = new Promise((ok) => { open = ok; }); return { until, open }; };
@@ -37,12 +38,12 @@ export const fakeApi = (m) => ({ ...m, api: { ...m.api,
   uploadOne: vi.fn(async (item) => {
     const { galleries = [], ...said } = plain(item.metaForServer);
     await held(item.name); may(item.name);
-    const id = `up-${item.name}`, here = server.moments.some((x) => x.id === id);
-    const made = { t: `2026-03-14T1${server.moments.length}:00:00+08:00`, lat: null, lng: null, place: "", caption: "", tags: [], media: { src: `media/${item.name}`, w: 3, h: 4 }, filename: item.name, ...said, id };
+    const id = `up-${item.name}`, here = server.moments.find((x) => x.id === id);
+    const made = { t: `2026-03-14T1${server.moments.length}:00:00+08:00`, lat: null, lng: null, place: "", caption: "", tags: [], media: { src: `media/${item.name}`, w: 3, h: 4 }, filename: item.name, uploadId: item.id, ...said, id };
     if (!here) server.moments.push(made);
     for (const g of galleries) into(g, { add: [id] });
-    if (server.fail[`answer ${item.name}`]) throw no();          // it got there, and nobody heard
-    return here ? { created: [], duplicates: [{ id, filename: item.name }], errors: [] } : { created: [plain(made)], duplicates: [], errors: [] };
+    await held(`answer ${item.name}`); if (server.fail[`answer ${item.name}`]) throw no();          // it got there, and nobody heard
+    return here ? { created: [], duplicates: [{ ...plain(here), filename: item.name }], errors: [] } : { created: [plain(made)], duplicates: [], errors: [] };
   }),
   createGallery: vi.fn(async ({ momentIds = [], ...b }) => {
     may("createGallery");

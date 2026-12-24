@@ -8,8 +8,8 @@
   import GalleryForm from "./GalleryForm.svelte";
   import GalleryLink from "./GalleryLink.svelte";
 
-  // `settle`: what has been said about them one by one goes up first. Sent after
-  // this, it would be the last word.
+  // `settle`: what has been said about them one by one goes up first, or this
+  // does not go at all. Sent after it, that would be the last word.
   let { chosen = [], neighbours = {}, galleries = [], suggestions = [], known = [], placesEnabled = false, settle, onChange, onExit } = $props();
   let busy = $state(false);
   let error = $state(null);
@@ -36,15 +36,16 @@
   function show(m) { mode = mode === m ? null : m; error = null; naming = m === "gallery" && !galleries.length; made = null; tag = ""; lat = lng = place = ""; mapsUrl = placeId = null; }
   async function run(fn) {
     busy = true; error = null;
-    try { await settle?.(); await fn(); await onChange?.(); return true; }
+    try { await fn(); await onChange?.(); return true; }
     catch (e) { error = e.message; return false; }
     finally { busy = false; }
   }
-  const toggleGallery = (g) => run(() => api.patchGallery(g.id, inIt(g) ? { remove: ids } : { add: ids }));
-  const toggleTag = (t) => run(() => api.bulk(ids, tagged(t) ? { removeTags: [t] } : { addTags: [t] }));
-  async function addTag() { const t = tag.trim().toLowerCase(); if (t && await run(() => api.bulk(ids, { addTags: [t] }))) tag = ""; }
+  const tell = (fn) => run(async () => { await settle?.(ids); await fn(); });
+  const toggleGallery = (g) => tell(() => api.patchGallery(g.id, inIt(g) ? { remove: ids } : { add: ids }));
+  const toggleTag = (t) => tell(() => api.bulk(ids, tagged(t) ? { removeTags: [t] } : { addTags: [t] }));
+  async function addTag() { const t = tag.trim().toLowerCase(); if (t && await tell(() => api.bulk(ids, { addTags: [t] }))) tag = ""; }
   async function setPlace() {
-    if (await run(() => api.bulk(ids, { lat: +lat, lng: +lng, ...(place.trim() ? { place: place.trim() } : {}), ...(mapsUrl ? { mapsUrl } : {}), ...(placeId ? { placeId } : {}) }))) mode = null;
+    if (await tell(() => api.bulk(ids, { lat: +lat, lng: +lng, ...(place.trim() ? { place: place.trim() } : {}), ...(mapsUrl ? { mapsUrl } : {}), ...(placeId ? { placeId } : {}) }))) mode = null;
   }
   async function remove() { const gone = [...ids]; if (await run(async () => { for (const id of gone) await api.remove(id); })) onExit?.(); }
 </script>
