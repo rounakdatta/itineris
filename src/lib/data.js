@@ -14,20 +14,11 @@ export const FACETS = [
   { id: "activities", label: "Activities", tags: ["run", "cycle"],                                    modes: ["run", "cycle", "walk"] },
 ];
 
-export const MODE_COLOR = {
-  run:   "#ff5c8a",
-  cycle: "#4dd4ac",
-  walk:  "#8b9dc3",
-};
-
 // Timestamps are stored as ISO strings WITH offset ("2026-03-14T08:40+08:00").
 // Slicing the date out keeps us in the photo's own local day and never touches
 // the host timezone -- which is the entire bug class we want to avoid here.
 export const dayKey = (iso) => iso.slice(0, 10);
 export const clockOf = (iso) => iso.slice(11, 16);
-// "2026-03-14" -> "14 Mar". Parsed as UTC midnight and formatted in UTC, so the
-// host zone can never shift the date.
-export const dateLabel = (key) => new Date(`${key}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
 
 export function daysOf(moments) {
   const seen = new Map();
@@ -75,26 +66,7 @@ export function bboxOf(moments, tracks) {
   );
 }
 
-export const momentsFC = (moments) => ({
-  type: "FeatureCollection",
-  features: moments.filter(hasCoords).map((m) => ({
-    type: "Feature",
-    id: m.id,
-    geometry: { type: "Point", coordinates: [m.lng, m.lat] },
-    properties: { id: m.id, place: m.place, primaryTag: m.tags[0] ?? "" },
-  })),
-});
-
-export const tracksFC = (tracks) => ({
-  type: "FeatureCollection",
-  features: tracks.map((t) => ({
-    type: "Feature",
-    id: t.id,
-    geometry: { type: "LineString", coordinates: t.geometry },
-    properties: { id: t.id, mode: t.mode, color: MODE_COLOR[t.mode] ?? "#8b9dc3" },
-  })),
-});
-
+// The tags a new photo is offered, and in what order.
 export const TAG_COLOR = {
   food:       "#ffb347",
   experience: "#c792ea",
@@ -104,14 +76,6 @@ export const TAG_COLOR = {
   coffee:     "#d7a86e",
   night:      "#7aa2f7",
 };
-
-// MapLibre "match" expression built from the table above, so adding a tag
-// colour never means editing a layer definition.
-export const tagColorExpression = () => [
-  "match", ["get", "primaryTag"],
-  ...Object.entries(TAG_COLOR).flat(),
-  "#e6e6e6",
-];
 
 // Media paths are stored relative ("media/x.webp") so the data is host-agnostic;
 // the viewer is served at / and at /g/<token>, so they must resolve from the root

@@ -3,7 +3,11 @@
 // an update and shows nothing.
 export function registerServiceWorker(url, { scope, label = "Updated · Reload" } = {}) {
   if (!("serviceWorker" in navigator)) return;
-  const hadController = !!navigator.serviceWorker.controller;
+  // Whose page this is right now. Both apps live on one origin, so the first
+  // visit to /creator starts out held by the journal's worker and is then handed
+  // to its own: a change of hands, not a new version. That used to put
+  // "Updated · Reload" on the first page a new creator ever saw.
+  let was = navigator.serviceWorker.controller?.scriptURL ?? null;
   navigator.serviceWorker.register(url, scope ? { scope } : undefined).then((reg) => {
     // Ask NOW, not in an hour. Navigations are served from the versioned shell
     // cache, so until a new worker activates the visitor keeps getting the
@@ -16,11 +20,12 @@ export function registerServiceWorker(url, { scope, label = "Updated · Reload" 
     setInterval(() => reg.update().catch(() => {}), 60 * 60 * 1000);
   }).catch(() => {});
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (!hadController) return;
+    const w = navigator.serviceWorker.controller, newer = !!w && w.scriptURL === was;
+    was = w?.scriptURL ?? null;
+    if (!newer) return;
     // controllerchange fires as activation starts; wait for it to finish (old
     // caches gone, new shell ready) before suggesting a reload.
-    const w = navigator.serviceWorker.controller;
-    if (!w || w.state === "activated") showReloadToast(label);
+    if (w.state === "activated") showReloadToast(label);
     else w.addEventListener("statechange", () => { if (w.state === "activated") showReloadToast(label); });
   });
 }
@@ -30,10 +35,11 @@ export function showReloadToast(label) {
   const b = document.createElement("button");
   b.id = "itineris-update";
   b.type = "button";
+  b.className = "btn toast";
   b.textContent = label;
   b.setAttribute("aria-live", "polite");
-  b.style.cssText = "position:fixed;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);z-index:100;padding:10px 16px;border-radius:999px;border:1px solid rgba(255,255,255,.18);background:#14181e;color:#fff;font:14px system-ui,sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.5);cursor:pointer";
   b.onclick = () => location.reload();
-  document.body.appendChild(b);
+  // A page that has a good place for it says so; otherwise the foot of the window.
+  (document.querySelector("[data-toasts]") ?? document.body).appendChild(b);
   return b;
 }

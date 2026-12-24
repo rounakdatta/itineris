@@ -1,12 +1,14 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/svelte";
 import { tick } from "svelte";
 import Story from "../src/components/Story.svelte";
 import { trip } from "../src/lib/trip.svelte.js";
 import { moments, tracks } from "./fixtures.js";
+import { walkKey } from "../server/route.js";
 import { seen, resetSeen } from "../src/lib/seen.svelte.js";
 
-beforeEach(() => { trip.moments = structuredClone(moments); trip.tracks = structuredClone(tracks); trip.facets = []; trip.focusId = null; trip.storyIndex = -1; });
+beforeEach(() => { trip.moments = structuredClone(moments); trip.tracks = structuredClone(tracks); trip.facets = []; trip.focusId = null; trip.storyIndex = -1; trip.route = false; trip.walks = {}; trip.finished = false; });
+afterEach(() => vi.useRealTimers());
 const dialog = () => { const d = screen.getByRole("dialog"); d.getBoundingClientRect = () => ({ left: 0, top: 0, width: 390, height: 844, right: 390, bottom: 844 }); return d; };
 const gesture = async (el, from, to, steps = 4) => {
   await fireEvent.pointerDown(el, { clientX: from[0], clientY: from[1], pointerId: 1 });
@@ -162,19 +164,24 @@ describe("Story", () => {
   });
 });
 
+// What the signboard says, the way it is read out.
+const board = () => document.querySelector(".board").textContent.replace(/\s+/g, " ").trim();
+
 describe("Story: Next stop (crossing to another place)", () => {
   // Chinatown twice (a, a2) with Maxwell (b) in between in time.
   beforeEach(() => { trip.moments = [...structuredClone(moments), { ...structuredClone(moments[0]), id: "a2", t: "2026-03-14T13:00:00+08:00", caption: "Back for more" }]; trip.handoff = false; });
-  it("stepping within a place is plain; stepping into the next place hands over: postcard, pill naming the pin, map flag", async () => {
+  it("stepping within a place is plain; stepping into the next place hands over: the print, a board naming the stop, the map's flag", async () => {
     trip.openStory("a"); render(Story);
     const d = dialog();
     await gesture(d, [300, 400], [300, 400], 1);
     expect(trip.storyMoment.id).toBe("a2"); expect(d).not.toHaveClass("handoff"); expect(document.querySelector(".handoff-veil")).toBeNull(); expect(trip.handoff).toBe(false);
     await gesture(d, [300, 400], [300, 400], 1);
     expect(trip.storyMoment.id).toBe("b"); expect(d).toHaveClass("handoff"); expect(trip.handoff).toBe(true);
-    const pill = document.querySelector(".handoff-veil");
-    expect(pill).toHaveTextContent(/Next stop/); expect(pill).toHaveTextContent(/Maxwell/); expect(pill).toHaveTextContent(/1 photo/);
-    expect(pill.querySelector(".avatar img").getAttribute("src")).toBe("/media/b.webp");
+    // Where to, and nothing else it cannot vouch for. It used to say "1 photo"
+    // beside a second copy of the photo already lying on the map: a count that
+    // told nobody anything. What the board can add is the distance, when
+    // somebody measured it (below).
+    expect(board()).toBe("Next stop Maxwell");
     // the new place's bars are already its own
     expect(d.querySelectorAll(".fill")).toHaveLength(1);
   });
@@ -198,16 +205,66 @@ describe("Story: Next stop (crossing to another place)", () => {
     expect(trip.storyMoment.id).toBe("c"); expect(d).not.toHaveClass("handoff");
   });
   it("left alone, the handoff ends by itself and the story plays on; closing clears it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     trip.openStory("a2"); render(Story);
     const d = dialog();
     await gesture(d, [300, 400], [300, 400], 1);
     expect(d).toHaveClass("handoff");
-    await new Promise((r) => setTimeout(r, 2000)); await tick();   // 1.4 s handoff + 0.4 s expand
+    // 2.2 s of map, then 0.4 s for the print to come back up. It was 1.4 s,
+    // which was enough to read a name and not enough to watch a walk.
+    vi.advanceTimersByTime(2100); await tick(); expect(d).toHaveClass("handoff");
+    vi.advanceTimersByTime(600); await tick();
     expect(d).not.toHaveClass("handoff"); expect(trip.handoff).toBe(false); expect(trip.storyMoment.id).toBe("b"); expect(document.querySelector(".handoff-veil")).toBeNull();
     await gesture(d, [300, 400], [300, 400], 1);   // -> c, handoff again
     expect(trip.handoff).toBe(true);
     await fireEvent.keyDown(window, { key: "Escape" }); await tick();
     expect(trip.storyOpen).toBe(false); expect(trip.handoff).toBe(false);
+  });
+});
+
+describe("Story: how far to the next stop", () => {
+  const [a, b, c] = moments;
+  beforeEach(() => { trip.moments = structuredClone(moments); trip.handoff = false; trip.route = true; trip.walks = { [walkKey(a, b)]: { m: 820, p: "_ibE_seK_seK_seK" } }; });
+  it("says the walk somebody measured", async () => {
+    trip.openStory("a"); render(Story);
+    await gesture(dialog(), [300, 400], [300, 400], 1);
+    expect(board()).toBe("Next stop Maxwell 0.8 km");
+  });
+  it("says nothing about one nobody did, and nothing when the walk is not drawn", async () => {
+    trip.openStory("b"); render(Story);
+    await gesture(dialog(), [300, 400], [300, 400], 1);
+    expect(trip.storyMoment.id).toBe(c.id); expect(board()).toBe("Next stop Merlion");
+    trip.closeStory(); await tick();
+    trip.route = false; trip.openStory("a"); await tick();
+    await gesture(dialog(), [300, 400], [300, 400], 1);
+    expect(board()).toBe("Next stop Maxwell");
+  });
+  it("photos with no place are not a stop, and are not called one", async () => {
+    trip.openStory("c"); render(Story);
+    await gesture(dialog(), [300, 400], [300, 400], 1);
+    expect(trip.storyMoment.id).toBe("d"); expect(board()).toBe("Also on this trip Not on the map");
+  });
+});
+
+describe("Story: the end", () => {
+  it("the last photo closes the story and leaves the trip finished, so there is something to do next", async () => {
+    trip.openStory("d"); render(Story);
+    expect(trip.finished).toBe(false);
+    await gesture(dialog(), [300, 400], [300, 400], 1);
+    expect(trip.storyOpen).toBe(false); expect(trip.finished).toBe(true);
+    // ...closing it half way does not claim that.
+    trip.openStory("a"); await tick(); expect(trip.finished).toBe(false);
+    await fireEvent.keyDown(window, { key: "Escape" }); await tick();
+    expect(trip.storyOpen).toBe(false); expect(trip.finished).toBe(false);
+  });
+  it("shares the photo on screen, not the whole trip", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    trip.openStory("b"); render(Story);
+    await fireEvent.click(screen.getByRole("button", { name: /share/i })); await tick();
+    expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/#m\/b$/));
+    expect(trip.storyMoment.id).toBe("b");               // pressing it is not a tap on the photo
+    vi.unstubAllGlobals();
   });
 });
 

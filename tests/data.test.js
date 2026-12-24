@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { FACETS, daysOf, dayKey, clockOf, momentMatches, trackMatches, bboxOf, momentsFC, tracksFC, hasCoords, hasAnyCoords, storySrc, storyBytes, fmtDuration, placeLink, placeGroup, placeGroups, groupByPlace, placeKey, isLoose, LOOSE, fitPadding } from "../src/lib/data.js";
+import { FACETS, daysOf, dayKey, clockOf, momentMatches, trackMatches, bboxOf, hasCoords, hasAnyCoords, storySrc, storyBytes, fmtDuration, placeLink, placeGroup, placeGroups, groupByPlace, placeKey, isLoose, LOOSE, fitPadding } from "../src/lib/data.js";
 import { moments, tracks } from "./fixtures.js";
 
 describe("time helpers never touch the host zone", () => {
@@ -39,11 +39,9 @@ describe("geometry tolerates moments without GPS", () => {
     expect(hasCoords(moments[0])).toBe(true);
     expect(hasCoords(moments[3])).toBe(false);
   });
-  it("bbox and feature collections skip them", () => {
+  it("the box round a trip skips them", () => {
     const box = bboxOf(moments, []);
     expect(box[0]).toBeGreaterThan(103.8); expect(box[3]).toBeLessThan(1.3);
-    expect(momentsFC(moments).features.map((f) => f.id)).toEqual(["a", "b", "c"]);
-    expect(tracksFC(tracks).features[0].properties.color).toMatch(/^#/);
   });
   it("knows when nothing at all is placed", () => {
     expect(hasAnyCoords(moments, tracks)).toBe(true);

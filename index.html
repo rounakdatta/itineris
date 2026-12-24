@@ -3,7 +3,8 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
-    <meta name="theme-color" content="#0b0d10" />
+    <meta name="theme-color" content="#fdfcf9" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#101b28" media="(prefers-color-scheme: dark)" />
     <!-- Which build this is, in the HTML itself: the page is client-rendered, so
          anything stamped by the app only exists after JS runs. -->
     <meta name="itineris-version" content="%APP_VERSION%" />
@@ -21,6 +22,8 @@
     <link rel="icon" href="/favicon-16.png" type="image/png" sizes="16x16" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <link rel="preload" href="/src/assets/fonts/alegreyasans-800-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/src/assets/fonts/alegreyasans-500-latin.woff2" as="font" type="font/woff2" crossorigin />
     <title>itineris</title>
   </head>
   <body>

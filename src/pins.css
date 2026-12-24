@@ -1,0 +1,61 @@
+/* The pins and the lettering, outside any component because the map engines own
+   where they stand. An element is a point: everything hangs off its centre. */
+.gpin { width: 0; height: 0; }
+.gpin .ring {
+  position: absolute; left: -23px; top: -23px; width: 46px; height: 46px; padding: 3px; border: 0; border-radius: 50%; cursor: pointer;
+  background: linear-gradient(200deg, #ffc65c, var(--way) 40%, #d97523);
+  box-shadow: 0 0 0 1.5px var(--paper), 0 3px 12px rgba(18, 36, 56, 0.38);
+  transition: transform 220ms var(--ease);
+}
+/* A finger is bigger than a photo this size. */
+.gpin .ring::after { content: ""; position: absolute; inset: -5px; border-radius: 50%; }
+.gpin .ring img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; border: 2px solid var(--paper); background: var(--paper-2); pointer-events: none; }
+/* Watched: the backpack is off. */
+.gpin .ring.seen { background: var(--edge); }
+.gpin .ring .n {
+  position: absolute; right: -6px; top: -5px; min-width: 19px; height: 19px; padding: 0 4px; border-radius: 2px;
+  background: var(--way); color: var(--on-way); box-shadow: 0 0 0 1.5px var(--paper);
+  font: 800 14px/19px var(--sans); font-variant-numeric: lining-nums tabular-nums; text-align: center;
+}
+.gpin .ring .n:not(.on) { display: none; }
+
+/* Lettered straight onto the map, with a halo of paper, as maps do it. */
+.gpin .chip, .leg {
+  color: var(--ink); white-space: nowrap;
+  text-shadow: 0 0 3px var(--paper), 0 0 3px var(--paper), 1.2px 0 var(--paper), -1.2px 0 var(--paper), 0 1.2px var(--paper), 0 -1.2px var(--paper), .9px .9px var(--paper), -.9px .9px var(--paper), .9px -.9px var(--paper), -.9px -.9px var(--paper);
+}
+.gpin .chip {
+  position: absolute; display: flex; align-items: baseline; gap: 5px; padding: 0 2px; border: 0; background: none; cursor: pointer;
+  font: 800 15.5px/20px var(--sans); font-variant-numeric: lining-nums; letter-spacing: 0.002em;
+  transition: opacity 160ms;
+}
+.gpin .chip, .gpin .chip[data-side="below"] { left: 0; top: 26px; transform: translateX(-50%); }
+.gpin .chip[data-side="above"] { left: 0; top: auto; bottom: 26px; transform: translateX(-50%); }
+.gpin .chip[data-side="right"] { left: 28px; top: 0; transform: translateY(-50%); }
+.gpin .chip[data-side="left"] { left: auto; right: 28px; top: 0; transform: translateY(-50%); }
+.gpin .chip .nm { max-width: 156px; overflow: hidden; text-overflow: ellipsis; padding: 0 2px; margin: 0 -2px; }
+.gpin .chip b { font-weight: 500; font-size: 14px; color: var(--ink-2); }
+.gpin .chip i { font-style: normal; font-size: 10px; margin-left: 1px; vertical-align: 1.5px; }
+.gpin .chip.crowded, .leg.crowded { visibility: hidden; opacity: 0; pointer-events: none; }
+
+.leg { position: absolute; transform: translate(-50%, -50%); padding: 0 3px; font: 700 13px/16px var(--sans); font-variant-numeric: lining-nums tabular-nums; color: var(--way-text); pointer-events: none; }
+
+/* Chosen, or pointed at from the itinerary. */
+@media (hover: hover) { .gpin .ring:hover { transform: scale(1.08); } }
+.gpin.on .ring, .gpin.near .ring { transform: scale(1.22); }
+.gpin.on .chip.crowded, .gpin.near .chip.crowded { visibility: visible; opacity: 1; pointer-events: auto; }
+/* "Next stop": the two ends of the walk stand; the rest of the trip steps back. */
+.gpin { transition: opacity 200ms; }
+.map.travel .gpin:not(.on):not(.near) { opacity: 0.32; }
+.map.travel .gpin:not(.on):not(.near) .chip { display: none; }
+.map.arrived .gpin.on .ring { animation: arrive 460ms var(--ease); }
+@keyframes arrive { 40% { scale: 1.22; } }
+/* Somebody walking it. */
+.walker { width: 0; height: 0; color: var(--ink); pointer-events: none; }
+.walker .mark { position: absolute; left: 0; bottom: -2px; translate: -50% 0; filter: drop-shadow(0 0 1.5px var(--paper)) drop-shadow(0 0 1.5px var(--paper)) drop-shadow(0 0 2px var(--paper)); }
+.walker.west .mark { scale: -1 1; }
+
+/* Where the visitor is. Blue, because on every map there is, that dot is blue. */
+.mepin { position: absolute; width: 17px; height: 17px; margin: -8.5px; border-radius: 50%; background: #2f7bff; border: 2.5px solid #fff; box-shadow: 0 0 0 1px rgba(18, 36, 56, 0.2), 0 2px 8px rgba(18, 36, 56, 0.35); }
+
+@media (prefers-reduced-motion: reduce) { .map.arrived .gpin.on .ring { animation: none; } .gpin, .gpin .ring { transition: none; } }

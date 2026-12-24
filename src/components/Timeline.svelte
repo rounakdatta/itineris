@@ -1,81 +1,56 @@
 <script>
+  // The strip: every photo in the selection, in time order, kept in the hand on
+  // a phone. Photos from one stop sit close together and the stops stand
+  // apart, so the shape of the trip is there before anything is read.
   import { trip } from "../lib/trip.svelte.js";
-  import { clockOf, mediaUrl, TAG_COLOR } from "../lib/data.js";
+  import { clockOf, mediaUrl, placeKey, isLoose, isVideo } from "../lib/data.js";
+  import { stopOrder } from "../../server/route.js";
+  import Icon from "./Icon.svelte";
 
   let strip;
+  const order = $derived(trip.route ? stopOrder(trip.visibleMoments) : new Map());
+  const ticks = $derived(trip.visibleMoments.map((m, i, all) => {
+    const key = placeKey(m), first = i === 0 || placeKey(all[i - 1]) !== key;
+    return { m, first, n: first && !isLoose(m) ? order.get(key) ?? null : null };
+  }));
 
-  // Keep the focused moment scrolled into view when the map or story drives focus.
+  // Keep the current photo in view when the map or a story moves on.
   $effect(() => {
     const id = trip.focusId;
     if (!id || !strip) return;
     strip.querySelector(`[data-id="${id}"]`)?.scrollIntoView?.({ behavior: "smooth", inline: "center", block: "nearest" });
   });
-
-  // A tap opens the story (which also flies the map there). The place's name
-  // and rating are on its pin and in the story header; nothing to show first.
-  function onTick(m) { trip.openStory(m.id); }
 </script>
 
-<!-- The strip: every photo in the selection, in time order. No day chips: the
-     date shows where a photo is open, and that is enough. -->
-<div class="dock" class:hidden={trip.storyOpen} class:wall={trip.view === "wall"}>
-  <div class="strip" bind:this={strip}>
-    {#each trip.visibleMoments as m (m.id)}
-      <button
-        class="tick"
-        class:on={trip.focusId === m.id}
-        data-id={m.id}
-        style:--accent={TAG_COLOR[m.tags[0]] ?? "#e6e6e6"}
-        onclick={() => onTick(m)}
-        aria-label={`${clockOf(m.t)} ${m.place || m.caption || ""}`.trim()}
-        title={trip.focusId === m.id ? "Open" : [m.place, m.caption].filter(Boolean).join(" — ")}
-      >
-        <img src={mediaUrl(m.media.thumb ?? m.media.src)} alt="" loading="lazy" />
-        {#if m.media.type === "video"}<span class="vid" aria-hidden="true">▶</span>{/if}
-        <span class="t">{clockOf(m.t)}</span>
-        {#if trip.focusId === m.id}<span class="open" aria-hidden="true">▶</span>{/if}
-      </button>
-    {/each}
-    {#if trip.visibleMoments.length === 0}
-      <p class="empty">Nothing matches this filter.</p>
-    {/if}
-  </div>
+<div class="strip" bind:this={strip}>
+  {#each ticks as { m, first, n }, i (m.id)}
+    <button
+      class="tick" class:on={trip.focusId === m.id} class:first={first && i > 0}
+      data-id={m.id}
+      onclick={() => trip.openStory(m.id)}
+      aria-label={`${clockOf(m.t)} ${m.place || m.caption || ""}`.trim()}
+    >
+      <img src={mediaUrl(m.media.thumb ?? m.media.src)} alt="" loading="lazy" decoding="async" draggable="false" />
+      {#if n}<span class="n" aria-hidden="true">{n}</span>{/if}
+      {#if isVideo(m.media)}<span class="vid" aria-hidden="true"><Icon name="play" size={10} /></span>{/if}
+    </button>
+  {/each}
+  {#if trip.visibleMoments.length === 0}
+    <p class="empty">Nothing matches this filter.</p>
+  {/if}
 </div>
 
 <style>
-  .dock {
-    position: absolute; left: 0; right: 0; bottom: 0; z-index: 20;
-    /* Height comes from --dock-h in app.css, which the map's bottom reserve
-       reads too. Change the padding here and you must change it there. */
-    padding: var(--dock-top) 0 var(--dock-bottom);
-    background: linear-gradient(to top, rgba(11, 13, 16, 0.94) 40%, transparent);
-  }
   /* `safe` centring: a few photos sit in the middle of a wide screen instead of
      hugging the far left, but a strip wider than the screen still starts at the
-     left edge with nothing scrolled out of reach. A browser without `safe`
-     drops the declaration and falls back to flex-start, which is the old look. */
-  .strip { display: flex; justify-content: safe center; gap: 8px; padding: 0 12px; overflow-x: auto; scrollbar-width: none; scroll-padding: 0 12px; }
+     left edge with nothing scrolled out of reach. */
+  .strip { display: flex; justify-content: safe center; gap: 3px; padding: 5px 16px 0; overflow-x: auto; scrollbar-width: none; scroll-padding: 0 16px; overscroll-behavior-x: contain; }
   .strip::-webkit-scrollbar { display: none; }
-  .tick {
-    flex: 0 0 auto; position: relative; width: var(--tick-w); height: var(--tick-h); padding: 0;
-    border: 2px solid transparent; border-radius: 9px; overflow: hidden; background: #14181e; cursor: pointer;
-    opacity: 0.62; transition: opacity 160ms, transform 160ms, border-color 160ms;
-  }
-  .tick.on { opacity: 1; border-color: var(--accent); transform: translateY(-4px); }
-  .tick img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .t {
-    position: absolute; left: 0; right: 0; bottom: 0; font-size: 10px; padding: 8px 0 3px; color: #fff;
-    background: linear-gradient(to top, rgba(0, 0, 0, 0.75), transparent); font-variant-numeric: tabular-nums;
-  }
-  .vid { position: absolute; right: 4px; top: 4px; width: 16px; height: 16px; border-radius: 50%; background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 8px; display: grid; place-items: center; }
-  .open {
-    position: absolute; left: 50%; top: 42%; translate: -50% -50%; font-size: 13px; color: #fff;
-    width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%;
-    background: rgba(0, 0, 0, 0.6);
-  }
-  /* Nothing under the story needs painting while it plays. */
-  .dock.hidden { visibility: hidden; }
-  /* On the wall the grid IS the strip. */
-  .dock.wall { display: none; }
-  .empty { margin: 0; padding: 24px 4px; color: var(--muted); font-size: 13px; }
+  .tick { flex: 0 0 auto; position: relative; width: var(--tick-w); height: var(--tick-h); padding: 0; border: 0; background: var(--paper-2); }
+  .tick.first { margin-left: 11px; }
+  .tick img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: 2px; }
+  .tick.on { outline: 3px solid var(--way); outline-offset: 0; border-radius: 2px; z-index: 1; }
+  .n { position: absolute; left: -4px; top: -5px; min-width: 19px; height: 19px; padding: 0 4px; border-radius: 2px; background: var(--way); color: var(--on-way); font: 800 14px/19px var(--sans); font-variant-numeric: lining-nums tabular-nums; text-align: center; box-shadow: 0 0 0 1.5px var(--paper); }
+  .vid { position: absolute; right: 3px; bottom: 3px; width: 18px; height: 18px; border-radius: 2px; background: rgba(12, 20, 30, 0.72); color: #fff; display: grid; place-items: center; }
+  .empty { margin: 0; padding: 24px 4px; color: var(--ink-2); }
 </style>

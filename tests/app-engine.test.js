@@ -2,13 +2,14 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render } from "@testing-library/svelte";
 import { tick } from "svelte";
 
-class FakeMap { constructor(el, opts) { this.el = el; this.opts = opts; this.h = {}; this.zoom = opts.zoom; } addListener(ev, fn) { (this.h[ev] ??= []).push(fn); } fitBounds() {} panTo() {} setZoom() {} getZoom() { return 2; } }
-class FakeMarker { constructor(o) { Object.assign(this, o); } addListener() {} }
-const G = { importLibrary: async (n) => (n === "maps" ? { Map: FakeMap } : { AdvancedMarkerElement: FakeMarker }), Polyline: class { setMap() {} getMap() { return null; } }, LatLngBounds: class {}, event: { addListenerOnce: (m, e, fn) => fn() } };
+class FakeMap { constructor(el, opts) { this.el = el; this.opts = opts; this.h = {}; this.zoom = opts.zoom; } addListener(ev, fn) { (this.h[ev] ??= []).push(fn); } setOptions() {} fitBounds() {} panTo() {} setZoom() {} getZoom() { return 2; } }
+class FakeOverlay { setMap(m) { this.map = m; if (m) this.onAdd(); else this.onRemove(); } getPanes() { return { overlayMouseTarget: this.map.el }; } static preventMapHitsFrom() {} }
+const G = { importLibrary: async () => ({ Map: FakeMap }), OverlayView: FakeOverlay, Polyline: class { setMap() {} setOptions() {} }, Circle: class { setMap() {} }, SymbolPath: { CIRCLE: 0 }, LatLng: class {}, LatLngBounds: class {} };
 let gmapsOk = true;
 vi.mock("../src/lib/gmaps.js", () => ({ loadGoogleMaps: async () => { if (!gmapsOk) throw new Error("no"); return G; }, onAuthFailure: () => {}, watchMapErrors: () => () => {} }));
 import App from "../src/App.svelte";
 import { trip } from "../src/lib/trip.svelte.js";
+import { here } from "../src/lib/here.svelte.js";
 
 // A published home gallery, so "/" has something to draw. Without one the app
 // goes to /creator instead (see "a bare domain" below), and there is no map.
@@ -23,7 +24,7 @@ const routes = (cfg, { home = true } = {}) => vi.fn(async (url) => {
   return { ok: false, status: 404 };
 });
 const until = async (fn, ms = 1500) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (fn()) return true; await new Promise((r) => setTimeout(r, 10)); } return fn(); };
-beforeEach(() => { trip.status = "loading"; trip.moments = []; trip.tracks = []; trip.view = "map"; trip.storyIndex = -1; trip.focusId = null; trip.mapEngine = "maplibre"; gmapsOk = true; });
+beforeEach(() => { here.stop(); here.status = "off"; trip.status = "loading"; trip.moments = []; trip.tracks = []; trip.view = "map"; trip.storyIndex = -1; trip.focusId = null; trip.mapEngine = "maplibre"; gmapsOk = true; });
 
 describe("a bare domain with nothing published on it", () => {
   it("goes to the creator app instead of an empty world map", async () => {
@@ -143,7 +144,9 @@ describe("a deep link on a cold load", () => {
     const { container } = render(App);
     expect(await until(() => trip.loaded && trip.view === "wall")).toBeTruthy();
     expect(await until(() => container.querySelector(".wall .cell"))).toBeTruthy();
-    expect(container.textContent).toMatch(/No locations yet/);
+    // It used to say "No locations yet" over the photos: true, but about the
+    // software, and to somebody who had been sent a link to look at pictures.
+    expect(container.querySelector(".map")).toBeNull(); expect(container.textContent).not.toMatch(/location/i);
     expect(location.hash).toBe("");
   });
   it("a link to a photo that is not in this gallery just opens the gallery, with a clean URL", async () => {

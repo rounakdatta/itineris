@@ -1,6 +1,6 @@
 <script>
   import { trip } from "../lib/trip.svelte.js";
-  import { FACETS, TAG_COLOR, momentMatches, trackMatches } from "../lib/data.js";
+  import { FACETS, momentMatches, trackMatches } from "../lib/data.js";
 
   // Counts are computed over the whole gallery, NOT the current facet selection,
   // so the numbers don't collapse to zero as soon as you select something.
@@ -29,33 +29,23 @@
         class="chip"
         class:on={trip.facets.includes(f.id)}
         aria-pressed={trip.facets.includes(f.id)}
-        style:--accent={TAG_COLOR[f.tags[0]] ?? "#e6e6e6"}
         onclick={() => trip.toggleFacet(f.id)}
       >
-        <i class="dot" aria-hidden="true"></i>{f.label}<span class="n">{counts[f.id]}</span>
+        {f.label}<span class="n">{counts[f.id]}</span>
       </button>
   {/each}
 </nav>
 {/if}
 
 <style>
-  .bar {
-    display: flex; gap: 7px; padding: 6px 12px 14px;
-    overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch;
-  }
+  .bar { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
   .bar::-webkit-scrollbar { display: none; }
   .chip {
-    flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px;
-    min-height: 34px; padding: 7px 12px; border-radius: 999px; border: 1px solid var(--line);
-    background: var(--panel); color: var(--muted); cursor: pointer; backdrop-filter: blur(12px);
-    transition: color 140ms, border-color 140ms, background 140ms;
+    flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 12px;
+    border: 1px solid var(--edge); border-radius: 3px; background: var(--paper); color: var(--ink); font-weight: 700;
+    transition: background 140ms, color 140ms, border-color 140ms;
   }
-  .chip.on {
-    color: #fff;
-    border-color: color-mix(in srgb, var(--accent, #fff) 60%, transparent);
-    background: color-mix(in srgb, var(--accent, #fff) 16%, var(--panel));
-  }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent, #e6e6e6); }
-  .chip:not(.on) .dot { opacity: 0.5; }
-  .n { font-size: 11px; opacity: 0.6; font-variant-numeric: tabular-nums; }
+  /* Chosen: the ink and the paper change places. */
+  .chip.on { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+  .n { font-weight: 500; opacity: 0.66; font-variant-numeric: lining-nums tabular-nums; }
 </style>
