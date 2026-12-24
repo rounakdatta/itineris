@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { placeLabels } from "../src/lib/pins.js";
+import { pinLayer, placeLabels } from "../src/lib/pins.js";
 
 const view = { left: 0, top: 0, right: 400, bottom: 600 };
 const place = (key, x, y, over = {}) => ({ key, at: { x, y }, w: 110, h: 20, ring: true, rank: 1, weight: 1, ...over });
@@ -40,5 +40,48 @@ describe("lettering the map", () => {
     const items = [place("a", 200, 300), place("b", 210, 306), place("c", 190, 312), place("d", 205, 290)];
     const once = placeLabels(items, view), again = placeLabels([...items].reverse(), view);
     for (const i of items) expect(again.get(i.key)).toBe(once.get(i.key));
+  });
+});
+
+describe("the pins, on a map that says where they are", () => {
+  // jsdom lays nothing out, so each one is told its spot and its name's size.
+  const frames = () => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(ok, 0))));
+  const heap = Array.from({ length: 9 }, (_, i) => ({ key: `p${i}`, name: `Place ${i}`, lat: 1, lng: 2, moments: [{ id: `m${i}` }], first: { id: `m${i}`, media: { src: "media/a.webp" } } }));
+  function stand(groups) {
+    const container = document.body.appendChild(document.createElement("div"));
+    container.getBoundingClientRect = () => ({ left: 0, top: 0, right: 400, bottom: 600 });
+    const opened = [];
+    const layer = pinLayer({ container, open: (id) => opened.push(id), mount(el) {
+      const i = +el.dataset.place.slice(1), x = 200 + (i % 3) * 6, y = 300 + Math.floor(i / 3) * 6;
+      el.querySelector(".ring").getBoundingClientRect = () => ({ left: x - 23, top: y - 23, width: 46, height: 46 });
+      Object.defineProperties(el.querySelector(".chip"), { offsetWidth: { value: 110 }, offsetHeight: { value: 20 } });
+      container.append(el);
+      return { raise() {}, remove: () => el.remove() };
+    } });
+    layer.show(groups, { seen: () => false });
+    return { container, layer, opened, chip: (key) => container.querySelector(`[data-place="${key}"] .chip`) };
+  }
+  it("the one somebody has chosen is always named, however crowded it is there", async () => {
+    // Its name used to stay hidden behind a neighbour's: the map flew to a
+    // photo and did not say which place it had flown to.
+    const { container, layer, chip } = stand(heap); await frames();
+    const lost = heap.map((g) => g.key).filter((k) => chip(k).classList.contains("crowded"));
+    expect(lost.length).toBeGreaterThan(0);                      // or there is nothing to win back
+    for (const key of lost) {
+      layer.mark(key, null); await frames();
+      expect(chip(key)).not.toHaveClass("crowded");
+    }
+    layer.mark(null, lost[0]); await frames();                   // pointed at from the itinerary counts too
+    expect(chip(lost[0])).not.toHaveClass("crowded");
+    expect(container.dataset.labels).toMatch(/^\d\/9$/);
+    layer.clear(); container.remove();
+  });
+  it("is one stop for a keyboard and one thing to hear, stars included", () => {
+    const { container, layer } = stand([{ ...heap[0], google: { rating: 4.42 } }]);
+    const [ring, chip] = container.querySelectorAll("button");
+    expect(ring).toHaveAccessibleName("Open story: Place 0, 4.4 stars on Google");
+    expect(ring.tabIndex).toBe(0); expect(chip.tabIndex).toBe(-1); expect(chip).toHaveAttribute("aria-hidden", "true");
+    expect(chip).toHaveTextContent("Place 04.4★");
+    layer.clear(); container.remove();
   });
 });

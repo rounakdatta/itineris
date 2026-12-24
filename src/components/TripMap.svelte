@@ -2,7 +2,7 @@
   // The map. What it shows and when it moves is decided here, once; HOW is the
   // engine's business (lib/engines): Google's streets when a key is configured
   // and there is a connection, open tiles when not.
-  import { mount, onMount, unmount, untrack } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { trip } from "../lib/trip.svelte.js";
   import { bboxOf, hasCoords, groupByPlace, placeKey, fitPadding } from "../lib/data.js";
   import { allSeen } from "../lib/seen.svelte.js";
@@ -11,11 +11,12 @@
   import { watchNight } from "../lib/mapstyle.js";
   import { googleEngine } from "../lib/engines/google.js";
   import { maplibreEngine } from "../lib/engines/maplibre.js";
-  import { legsOf, stopOrder, pointAlong } from "../../server/route.js";
-  import Mark from "./Mark.svelte";
+  import { setOff } from "../lib/walker.js";
+  import { legsOf, stopOrder } from "../../server/route.js";
 
   // `clear`: how much of the map's top the controls lying on it take up.
-  let { engine: name = "maplibre", config = {}, onFail = null, clear = 0 } = $props();
+  // `make`: an engine of the caller's own, for a page that is not a gallery.
+  let { engine: name = "maplibre", make = name === "google" ? googleEngine : maplibreEngine, config = {}, onFail = null, clear = 0 } = $props();
   let container;
   let engine = null, pins = null;
   let ready = $state(false);
@@ -27,7 +28,6 @@
     let gone = false, failed = false;
     const fail = (e) => { if (failed || gone) return; failed = true; onFail?.(e); };
     const scheme = watchNight((night) => engine?.setNight(night));
-    const make = name === "google" ? googleEngine : maplibreEngine;
     make({
       container, config, night: scheme.night, onFail: fail,
       // Bare map: whatever was chosen is put down again.
@@ -91,22 +91,16 @@
   // The figure in the mark, walking that leg while the board says how far it is.
   // It is the only thing on the map that moves.
   let walker = null, stride = 0;
-  function halt() { cancelAnimationFrame(stride); container?.classList.remove("arrived"); walker?.stand.remove(); if (walker) unmount(walker.body); walker = null; }
+  function halt() { cancelAnimationFrame(stride); container?.classList.remove("arrived"); walker?.leave(); walker = null; }
   $effect(() => {
     const leg = between;
     if (!ready || !leg || matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) return;
-    const el = document.createElement("div");
-    el.className = "walker"; el.setAttribute("aria-hidden", "true"); el.setAttribute("role", "presentation");
-    walker = { body: mount(Mark, { target: el, props: { size: 40, walking: true } }), stand: engine.mount(el, pointAlong(leg.path, 0), 2000) };
-    let t0 = null, was = pointAlong(leg.path, 0);
+    walker = setOff(engine, leg.path); walker.at(0);
+    let t0 = null;
     const step = (now) => {
       t0 ??= now + 280;                                        // the map gets there first
       const t = Math.min(1, Math.max(0, (now - t0) / 1500));
-      const at = pointAlong(leg.path, t * t * (3 - 2 * t));    // sets off, and arrives
-      // Out of one door and in at the other, rather than standing on a photo.
-      el.style.opacity = Math.min(1, t / 0.14, (1 - t) / 0.12).toFixed(2);
-      if (Math.abs(at.lng - was.lng) > 1e-7) { el.classList.toggle("west", at.lng < was.lng); was = at; }
-      walker?.stand.moveTo(at);
+      walker?.at(t);
       if (t < 1) stride = requestAnimationFrame(step); else container.classList.add("arrived");
     };
     stride = requestAnimationFrame(step);

@@ -8,7 +8,7 @@ const T = {
   day: { land: LAND.day, built: "#efebe2", poi: "#ece8de", park: "#dfe7d3", water: "#c9dbe3", road: "#ffffff", kerb: "#e3ddd0", trunk: "#d9d2c4", rail: "#e2dccf", edge: "#d5cfc2", text: "#5e6b7a", halo: "#f8f6f1", street: "#8d8778", shop: "#8a8578", sea: "#6f8b99", icon: 25 },
   night: { land: LAND.night, built: "#162435", poi: "#172636", park: "#152e2f", water: "#0a131d", road: "#24374d", kerb: "#0f1a27", trunk: "#2e445d", rail: "#22344a", edge: "#2b3c50", text: "#93a5b8", halo: "#0f1a27", street: "#7a8ea5", shop: "#778a9f", sea: "#4d647c", icon: -35 },
 };
-const mode = (night) => (night ? T.night : T.day);
+export const palette = (night) => (night ? T.night : T.day);
 
 // The walk between stops, and a run or a ride somebody recorded. The thread is
 // the backpack's amber, taken dark enough by day to clear 3:1 on every ground
@@ -21,7 +21,7 @@ export const THREAD = {
 // Every ground a line can cross: ours, and Google's own (sampled off a real
 // screenshot), which is what a deployment with its own map id draws.
 export const grounds = (night) => {
-  const { land, built, poi, park, water, road, trunk } = mode(night);
+  const { land, built, poi, park, water, road, trunk } = palette(night);
   return { land, built, poi, park, water, road, trunk, ...(night ? {} : { googleLand: "#f0f0f0", googlePark: "#c8e1c8", googleWater: "#aad2e6" }) };
 };
 export const rgbOf = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
@@ -32,7 +32,7 @@ export const contrast = (a, b) => { const [hi, lo] = [luma(rgbOf(a)), luma(rgbOf
 // Google's own styling language. Only a map without a cloud map id accepts it
 // (a map id brings its own style), and only a raster one.
 export function googleStyles(night) {
-  const c = mode(night), f = (featureType, elementType, ...stylers) => ({ ...(featureType && { featureType }), ...(elementType && { elementType }), stylers });
+  const c = palette(night), f = (featureType, elementType, ...stylers) => ({ ...(featureType && { featureType }), ...(elementType && { elementType }), stylers });
   return [
     f(null, "geometry", { color: c.land }),
     f(null, "labels.text.fill", { color: c.text }),
@@ -59,7 +59,7 @@ export function googleStyles(night) {
 // layers keep their widths, zooms and order; only their colours change.
 export const cartoStyle = (night) => `https://basemaps.cartocdn.com/gl/${night ? "dark-matter" : "positron"}-gl-style/style.json`;
 export function repaint(style, night) {
-  const c = mode(night);
+  const c = palette(night);
   const fillOf = (id) => /water/.test(id) ? c.water : /park|wood|grass|green|cemetery|golf/.test(id) ? c.park : /building/.test(id) ? c.built : /landuse|landcover|aeroway|residential/.test(id) ? c.poi : null;
   const lineOf = (id) => /water/.test(id) ? c.water : /boundary/.test(id) ? c.edge : /rail/.test(id) ? c.rail : /case/.test(id) ? c.kerb : /mot|trunk/.test(id) ? c.trunk : /road|bridge|tunnel|path|service|minor|sec|pri|link|aeroway/.test(id) ? c.road : null;
   return {

@@ -11,8 +11,9 @@ const el = (tag, cls, props = {}) => Object.assign(document.createElement(tag), 
 // has been seen on this device; the name opens the same story.
 function makePin(group, open) {
   const root = el("div", "gpin"); root.dataset.place = group.key;
+  const rating = Number.isFinite(group.google?.rating) ? group.google.rating.toFixed(1) : null;
   const ring = el("button", "ring", { type: "button" });
-  ring.setAttribute("aria-label", `Open story: ${group.name || group.first.caption || "photo"}`);
+  ring.setAttribute("aria-label", `Open story: ${group.name || group.first.caption || "photo"}${rating ? `, ${rating} stars on Google` : ""}`);
   ring.append(el("img", "", { src: mediaUrl(group.first.media.thumb ?? group.first.media.src), alt: "", draggable: false, decoding: "async" }));
   // The badge is WHICH STOP this was, and only when the gallery draws the
   // walk -- a number that means something in the sequence you are looking at.
@@ -21,13 +22,14 @@ function makePin(group, open) {
   // in the one place on the screen the eye goes first.
   const n = el("span", "n"); ring.append(n);
   root.append(ring);
-  const rating = Number.isFinite(group.google?.rating) ? group.google.rating.toFixed(1) : null;
   let chip = null;
   if (group.name || rating) {
-    chip = el("button", "chip", { type: "button" });
-    chip.setAttribute("aria-label", `${group.name || "Place"}${rating ? `: ${rating} stars on Google` : ""}`);
+    // A second way to press the same thing, for a hand. The photo has said the
+    // name and the stars already, so a keyboard stops once per place, not twice.
+    chip = el("button", "chip", { type: "button", tabIndex: -1 });
+    chip.setAttribute("aria-hidden", "true");
     if (group.name) chip.append(el("span", "nm", { textContent: group.name }));
-    if (rating) { const star = el("i", "", { textContent: "★" }); star.setAttribute("aria-hidden", "true"); const b = el("b", "", { textContent: rating }); b.append(star); chip.append(b); }
+    if (rating) { const b = el("b", "", { textContent: rating }); b.append(el("i", "", { textContent: "★" })); chip.append(b); }
     root.append(chip);
   }
   const go = (e) => { e.stopPropagation(); open(group.first.id); };
@@ -58,9 +60,9 @@ const share = (a, b) => {
 // one readable one. Only ever the label: the photo is the thing you tap.
 //
 // Pure, so the rules can be tested without a map. `items` arrive in any order;
-// the most-photographed place keeps the best spot, then the one nearest the
-// middle, then the key, so the answer is the same on every redraw and never
-// flickers between two equally good ones.
+// the chosen place picks its spot first, then the most-photographed one, then
+// the one nearest the middle, then the key, so the answer is the same on every
+// redraw and never flickers between two equally good ones.
 export function placeLabels(items, view) {
   const mid = { x: (view.left + view.right) / 2, y: (view.top + view.bottom) / 2 };
   const rings = items.filter((i) => i.ring).map((i) => ({ key: i.key, left: i.at.x - R, right: i.at.x + R, top: i.at.y - R, bottom: i.at.y + R }));
@@ -121,11 +123,14 @@ export function pinLayer({ container, mount, open }) {
   // Which place is chosen (its story is open, or just was) and which one the
   // itinerary is pointing at.
   function mark(focusKey, nearKey) {
+    let moved = false;
     for (const [key, p] of pins) {
       const on = key === focusKey, near = key === nearKey;
+      moved ||= p.chosen !== (on || near); p.chosen = on || near;
       p.el.classList.toggle("on", on); p.el.classList.toggle("near", near);
       p.handle?.raise(on ? 1000 : near ? 900 : p.z);
     }
+    if (moved) settle();
   }
 
   // Lettering. Elements are mounted by the engine on its own schedule, so there
@@ -141,7 +146,7 @@ export function pinLayer({ container, mount, open }) {
     for (const [key, p] of pins) {
       if (!p.chip?.isConnected) continue;
       const r = p.ring.getBoundingClientRect();
-      live.push({ key, node: p.chip, ring: true, rank: 1, weight: p.group.moments.length, at: { x: r.left + r.width / 2, y: r.top + r.height / 2 }, w: p.chip.offsetWidth, h: p.chip.offsetHeight });
+      live.push({ key, node: p.chip, ring: true, rank: p.chosen ? 2 : 1, weight: p.group.moments.length, at: { x: r.left + r.width / 2, y: r.top + r.height / 2 }, w: p.chip.offsetWidth, h: p.chip.offsetHeight });
     }
     for (const [id, t] of tags) {
       if (!t.el.isConnected) continue;

@@ -7,7 +7,7 @@ import { moments, tracks } from "./fixtures.js";
 import { walkKey } from "../server/route.js";
 import { seen, resetSeen } from "../src/lib/seen.svelte.js";
 
-beforeEach(() => { trip.moments = structuredClone(moments); trip.tracks = structuredClone(tracks); trip.facets = []; trip.focusId = null; trip.storyIndex = -1; trip.route = false; trip.walks = {}; trip.finished = false; });
+beforeEach(() => { trip.moments = structuredClone(moments); trip.tracks = structuredClone(tracks); trip.facets = []; trip.focusId = null; trip.storyIndex = -1; trip.route = false; trip.walks = {}; trip.finished = false; trip.galleryId = null; });
 afterEach(() => vi.useRealTimers());
 const dialog = () => { const d = screen.getByRole("dialog"); d.getBoundingClientRect = () => ({ left: 0, top: 0, width: 390, height: 844, right: 390, bottom: 844 }); return d; };
 const gesture = async (el, from, to, steps = 4) => {
@@ -260,11 +260,17 @@ describe("Story: the end", () => {
   it("shares the photo on screen, not the whole trip", async () => {
     const writeText = vi.fn(async () => {});
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
-    trip.openStory("b"); render(Story);
+    trip.galleryId = "sg2026demo"; trip.openStory("b"); render(Story);
     await fireEvent.click(screen.getByRole("button", { name: /share/i })); await tick();
     expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/#m\/b$/));
     expect(trip.storyMoment.id).toBe("b");               // pressing it is not a tap on the photo
     vi.unstubAllGlobals();
+  });
+  it("...and offers nothing to share where there is no address to share", () => {
+    // The sample trip on the sign-in page is this same story, and a link to
+    // one of its photos would open the sign-in page again.
+    trip.openStory("b"); render(Story);
+    expect(screen.queryByRole("button", { name: /share/i })).toBeNull();
   });
 });
 

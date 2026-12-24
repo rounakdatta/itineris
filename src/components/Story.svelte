@@ -408,7 +408,8 @@
         {#if video_}
           <button class="sound" onclick={(e) => { e.stopPropagation(); muted = !muted; }} aria-label={muted ? "Turn sound on" : "Turn sound off"} aria-pressed={!muted}><Icon name={muted ? "muted" : "sound"} size={23} /></button>
         {/if}
-        <span class="pass"><ShareButton look="bare" title={current.place || trip.title} momentId={current.id} label={`Share this ${video_ ? "video" : "photo"}`} /></span>
+        <!-- Only a published gallery has an address to pass on. -->
+        {#if trip.galleryId}<span class="pass"><ShareButton look="bare" title={current.place || trip.title} momentId={current.id} label={`Share this ${video_ ? "video" : "photo"}`} /></span>{/if}
         <button class="close" onclick={(e) => { e.stopPropagation(); trip.closeStory(); }} aria-label="Close"><Icon name="close" size={24} /></button>
       </div>
     </header>
