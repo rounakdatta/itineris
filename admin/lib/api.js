@@ -14,9 +14,10 @@ const J = async (asked) => {
   try { r = await asked; } catch { throw no(DOWN, 0); }
   if (r.status === 401) throw no("Signed out. Sign in again to continue.", 401);
   const said = await r.json().catch(() => null);
-  if (!r.ok) throw no(said?.error ?? (r.status >= 500 ? DOWN : `The server said no (${r.status}).`), r.status);
-  // A page where an answer should be is a café's wifi, not the server.
-  if (said === null) throw no(DOWN, 0);
+  // Not in the server's words: a café's wifi, or whatever stands in front of the
+  // server while it starts. Its "404 page not found" is not about the photo.
+  if (said === null) throw no(DOWN, r.status >= 500 ? r.status : 0);
+  if (!r.ok) throw no(said.error ?? (r.status >= 500 ? DOWN : `The server said no (${r.status}).`), r.status);
   return said;
 };
 const json = (method, body) => ({ method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });

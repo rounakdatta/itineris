@@ -46,7 +46,7 @@ describe("words on their way to the server", () => {
     await e.say("a", { place: "Rome", spot: { lat: 1, lng: 2, mapsUrl: null, placeId: null }, into: { g1: true, g2: false } });
     expect(api.patch.mock.calls).toEqual([["a", { place: "Rome", lat: 1, lng: 2, mapsUrl: null, placeId: null }]]);
     expect(api.patchGallery.mock.calls).toEqual([["g1", { add: ["a"] }], ["g2", { remove: ["a"] }]]);
-    expect(e.snapshot()).toEqual({ said: {}, blocked: false, failing: false, refused: null });
+    expect(e.snapshot()).toEqual({ said: {}, blocked: false, failing: false, refused: null, unkept: false });
     expect(kept()).toEqual([]);
     expect(e.heard.map(([id, part]) => [id, Object.keys(part)])).toEqual([["a", ["place", "spot"]], ["a", ["into"]], ["a", ["into"]]]);
   });
@@ -103,6 +103,24 @@ describe("words on their way to the server", () => {
     await e.flush();                             // nothing to say is no wait at all
   });
 
+  it("thought better of while the words were on their way, it is never put in", async () => {
+    const first = gate(); api.patch.mockImplementationOnce(async () => { await first.until; return {}; });
+    const e = make();
+    const going = e.say("a", { place: "Rome", into: { friends: true } });
+    e.say("a", { into: { friends: false } });
+    first.open(); await going;
+    expect(api.patchGallery.mock.calls).toEqual([["friends", { remove: ["a"] }]]);
+  });
+
+  it("said before it is known whose page this is, they wait for that and are not lost", async () => {
+    localStorage.setItem("itineris-said/t@example.com", JSON.stringify({ a: { place: "Rome", tags: ["food"] } }));
+    const e = new Edits({ api, online: () => online });
+    await e.say("a", { place: "Roma" }); await e.say("b", { place: "Naples" });
+    expect(api.patch).not.toHaveBeenCalled(); expect(kept()).toHaveLength(1);
+    stops.push(e.start("t@example.com")); await e.flush();
+    expect(api.patch.mock.calls).toEqual([["a", { place: "Roma", tags: ["food"] }], ["b", { place: "Naples" }]]);
+  });
+
   it("a tab left open does not say old words again", async () => {
     // Both heard "Rome" while the server was away. One of them has it heard, and
     // then changed; the other wakes up a minute later with "Rome" still in hand.
@@ -151,7 +169,7 @@ describe("words on their way to the server", () => {
   });
 
   it("an entry that says nothing is let go of, not asked about for ever", async () => {
-    localStorage.setItem("itineris-said/t@example.com", JSON.stringify({ a: {}, b: { into: {} }, c: null, d: { place: "Rome" } }));
+    localStorage.setItem("itineris-said/t@example.com", JSON.stringify({ a: {}, b: { into: {} }, c: null, e: { into: null }, d: { place: "Rome" } }));
     const e = make();
     await vi.waitFor(() => expect(e.said).toEqual({}));
     expect(api.patch.mock.calls).toEqual([["d", { place: "Rome" }]]); expect(kept()).toEqual([]);
@@ -164,6 +182,7 @@ describe("words on their way to the server", () => {
       const e = make();
       await e.say("a", { place: "Rome" });
       expect(e.said).toEqual({ a: { place: "Rome" } });
+      expect(e.snapshot().unkept).toBe(true);        // and does not say that the device does
       await e.retryNow();
       expect(api.patch).toHaveBeenLastCalledWith("a", { place: "Rome" }); expect(e.said).toEqual({});
     } finally { full.mockRestore(); }

@@ -216,7 +216,8 @@
     for (const m of landed) since.set(m.id, asked);
     const seen = subject;
     library = [...library.filter((m) => !landed.some((x) => x.id === m.id)), ...landed.map((m) => ({ ...m, tags: m.tags ?? [], galleries: item.meta.galleries ?? [], views: 0 }))].sort(byTime);
-    freshIds = [...freshIds, ...landed.map((m) => m.id)];
+    // Deleted and added again, it is the same photo with the same id.
+    freshIds = [...new Set([...freshIds, ...landed.map((m) => m.id)])];
     already += res.duplicates?.length ?? 0;
     if (some(unheard)) edits.say(id, unheard);
     if (opened?.id === item.id) opened = { ...opened, id, seen };
@@ -309,12 +310,12 @@
   // somebody is: one thing at a time, the most pressing first.
   const signIn = { label: "Sign in", act: () => location.reload() };
   const word = $derived.by(() => {
-    const kept = some(unsaid.said);
+    const kept = some(unsaid.said) && (unsaid.unkept ? "What you changed is on this page only, so keep it open." : "What you changed is kept on this device.");
     if (error) return { ill: true, text: error, label: "Dismiss", act: () => (error = null) };
     if (unsaid.refused) return { ill: true, text: `What you changed could not be saved: ${unsaid.refused.why}`, label: "Discard it", act: () => edits.forget(unsaid.refused.id) };
-    if (kept && unsaid.blocked) return { text: "Signed out. What you changed is kept on this device.", ...signIn };
-    if (!online) return { text: kept ? "Offline. What you changed is kept on this device, and saved when you are back." : "Offline. This is the copy saved on this device." };
-    if (kept && unsaid.failing) return { text: "The server is not answering. What you changed is kept on this device.", label: "Try again", act: () => { edits.retryNow(); outbox.retryNow(); } };
+    if (kept && unsaid.blocked) return { text: `Signed out. ${kept}`, ...signIn };
+    if (!online) return { text: `Offline. ${kept || "This is the copy saved on this device."}` };
+    if (kept && unsaid.failing) return { text: `The server is not answering. ${kept}`, label: "Try again", act: () => { edits.retryNow(); outbox.retryNow(); } };
     if (unread) return { ill: true, text: unread.message, ...(unread.status === 401 ? signIn : { label: "Try again", act: refresh }) };
     if (fromCache) return { text: "Saved copy: the server is not answering.", label: "Try again", act: refresh };
     return null;

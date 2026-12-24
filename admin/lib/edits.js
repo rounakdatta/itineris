@@ -12,6 +12,7 @@
 import { backoff, isOnline } from "./outbox.js";
 import { merge, minus, some } from "./said.js";
 
+const says = (said) => { try { return some(minus(said)); } catch { return false; } };
 const without = (all, id) => { const { [id]: gone, ...rest } = all; return rest; };   // eslint-disable-line no-unused-vars
 
 export class Edits {
@@ -32,7 +33,7 @@ export class Edits {
   }
 
   subscribe(fn) { this.listeners.add(fn); fn(this.snapshot()); return () => this.listeners.delete(fn); }
-  snapshot() { const [id, why] = [...this.refused][0] ?? []; return { said: this.said, blocked: this.blocked, failing: this.attempts > 0, refused: id ? { id, why } : null }; }
+  snapshot() { const [id, why] = [...this.refused][0] ?? []; return { said: this.said, blocked: this.blocked, failing: this.attempts > 0, refused: id ? { id, why } : null, unkept: this.unkept }; }
   emit() { const s = this.snapshot(); for (const fn of this.listeners) fn(s); }
 
   // What the device holds is what counts: another tab may have said more, or
@@ -41,11 +42,11 @@ export class Edits {
     if (this.key && !this.unkept) try { this.said = JSON.parse(localStorage.getItem(this.key)) ?? {}; } catch { /* what this page remembers */ }
     // An entry that says nothing could never be struck off, and flush() would ask
     // about it for ever.
-    return (this.said = Object.fromEntries(Object.entries(this.said).filter(([, said]) => said && some(minus(said)))));
+    return (this.said = Object.fromEntries(Object.entries(this.said).filter(([, said]) => says(said))));
   }
   #write(said) {
     this.said = said;
-    try { if (some(said)) localStorage.setItem(this.key, JSON.stringify(said)); else localStorage.removeItem(this.key); this.unkept = false; }
+    if (this.key) try { if (some(said)) localStorage.setItem(this.key, JSON.stringify(said)); else localStorage.removeItem(this.key); this.unkept = false; }
     catch { this.unkept = true; }
     this.emit();
   }
@@ -53,8 +54,10 @@ export class Edits {
   // Ids mean something in one person's library only. What was kept is there at
   // once; the first flush() is for whoever has the library. Returns how to stop.
   start(account, win = globalThis) {
+    const early = this.said;   // a photo can land before it is known whose page this is
     this.key = `itineris-said/${account}`;
-    this.#read(); this.emit();
+    const kept = this.#read();
+    this.#write({ ...kept, ...Object.fromEntries(Object.entries(early).map(([id, said]) => [id, merge(kept[id], said)])) });
     const go = () => { this.flush(); }, seen = () => { if (win.document?.visibilityState === "visible") go(); };
     const elsewhere = (e) => { if (e.key === this.key) { this.#read(); this.emit(); } };
     win.addEventListener?.("online", go); win.addEventListener?.("storage", elsewhere); win.document?.addEventListener?.("visibilitychange", seen);
@@ -96,12 +99,15 @@ export class Edits {
     this.busy = false; this.emit();
   }
 
-  // In parts, each struck off as it is heard: a gallery that will not answer is
-  // no reason to say the caption twice.
-  async #send(id) {
+  // One part of it, struck off as soon as it is heard; the round comes back for
+  // the rest as that stands by then. A gallery that will not answer is no reason
+  // to say the caption twice, and one that somebody has taken the photo out of
+  // again is not to be told that it is in.
+  #send(id) {
     const { into = {}, ...words } = this.said[id], { spot, ...rest } = words;
-    if (some(words)) await this.#tell(id, words, () => this.api.patch(id, { ...rest, ...spot }));
-    for (const [g, yes] of Object.entries(into)) await this.#tell(id, { into: { [g]: yes } }, () => this.api.patchGallery(g, { [yes ? "add" : "remove"]: [id] }));
+    if (some(words)) return this.#tell(id, words, () => this.api.patch(id, { ...rest, ...spot }));
+    const [g, yes] = Object.entries(into)[0];
+    return this.#tell(id, { into: { [g]: yes } }, () => this.api.patchGallery(g, { [yes ? "add" : "remove"]: [id] }));
   }
   async #tell(id, part, ask) {
     let m = null;

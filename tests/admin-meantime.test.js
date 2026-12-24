@@ -184,6 +184,14 @@ describe("no line at all", { timeout: 20_000 }, () => {
     server.cached = null; await press("Next photo"); await settle();
     expect(on("ann").caption).toBe("The words");
   });
+  it("no room to keep it: it does not say that it is kept", async () => {
+    await start(); await opened("Ann"); server.fail.patch = no();
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("full", "QuotaExceededError"); });
+    try {
+      await write("Kaya toast"); await press("Save");
+      await waitFor(() => expect(line()).toMatch(/^The server is not answering\. What you changed is on this page only, so keep it open\./));
+    } finally { full.mockRestore(); }
+  });
   it("signed out, it says so and offers the way back in", async () => {
     await start(); await opened("Ann");
     server.fail.patch = no("Signed out.", 401);
@@ -276,6 +284,13 @@ describe("a photo that lands while somebody is busy with it", { timeout: 20_000 
     await waitFor(() => expect(sheet()).toBeNull());
     land("a.jpg"); await waitFor(() => expect(api.remove).toHaveBeenCalledWith("up-a.jpg")); await settle();
     expect(holds("g1")).toEqual(["bea", "cat"]); expect(screen.queryByLabelText(/a\.jpg/)).toBeNull();
+  });
+  it("deleted and added again, it is one photo", async () => {
+    await start(); await choose("a.jpg"); await waitFor(() => expect(on("up-a.jpg")).toBeTruthy());
+    await fireEvent.click(await screen.findByRole("button", { name: "Edit a.jpg" })); await press("Delete photo"); await press("Delete");
+    await waitFor(() => expect(sheet()).toBeNull());
+    await choose("a.jpg"); await waitFor(() => expect(on("up-a.jpg")).toBeTruthy()); await reread();
+    expect(screen.getAllByRole("button", { name: "Edit a.jpg" })).toHaveLength(1);
   });
   it("one that got there without anybody hearing is still the one that is open", async () => {
     // The upload arrives, the answer does not, and the next try is told "that

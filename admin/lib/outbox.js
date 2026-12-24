@@ -106,7 +106,9 @@ export class Outbox {
   async init() {
     const stored = await getAll();
     // Anything that was mid-upload when the page died goes back to waiting.
-    this.items = stored.sort((a, b) => a.createdAt - b.createdAt).map((i) => ({ ...i, state: i.state === "uploading" ? "waiting" : i.state, progress: 0 }));
+    this.items = stored.sort((a, b) => a.createdAt - b.createdAt).map((i) => ({ ...i, state: i.state === "uploading" ? "waiting" : i.state, progress: 0,
+      // 0.26 did not write down that it had tried.
+      tried: i.tried ?? (i.attempts > 0 || i.state === "uploading") }));
     this.ready = true;
     this.emit();
   }

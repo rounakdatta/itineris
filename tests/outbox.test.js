@@ -209,6 +209,18 @@ describe("Outbox", () => {
     expect(gone).toEqual([{ place: "Rome" }]);
   });
 
+  it("...or a try that 0.26 made, which did not write down that it had", async () => {
+    const upload = slow(() => ({ created: [], duplicates: [{ id: "p1" }], errors: [] }));
+    online = false; const before = make(upload); await before.init(); const [id] = await before.add([file()]);
+    const [{ tried, said, ...old }] = await stored();   // eslint-disable-line no-unused-vars
+    const db = await new Promise((ok) => { const r = indexedDB.open("itineris-admin", 1); r.onsuccess = () => ok(r.result); });
+    await new Promise((ok) => { const t = db.transaction("outbox", "readwrite"); t.objectStore("outbox").put({ ...old, attempts: 1 }); t.oncomplete = ok; }); db.close();
+    online = true; const ob = make(upload); await ob.init();
+    await ob.say(one(id, { place: "Rome" }));
+    const heard = []; ob.onUploaded = (_res, _it, unheard) => heard.push(unheard);
+    ob.flush(); await vi.waitFor(() => expect(upload.land).toBeTruthy()); upload.land(); await ob.idle();
+    expect(heard).toEqual([{ place: "Rome" }]);
+  });
   it("all of them means the ones still being read as well", async () => {
     // Told one after another, a gallery made of "all of these" went without
     // every photo that was still being read off the device.
