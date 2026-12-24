@@ -204,6 +204,18 @@ describe("kept beside the gallery", () => {
     expect(await files()).toEqual(["abcdefghjkmn.html", path.basename(file)].sort());
     expect(await pictured("abcdefghjkmn")).toBe(file);
   });
+  // 0.26 knows nothing of these pictures. Gone back to for a day, it deletes a
+  // gallery and leaves its picture where anybody with the address can see it.
+  it("one deleted while an older version was running takes its picture with it at the next start", async () => {
+    await make(lib(), { slug: "rome" }); await store.cards.idle();
+    expect(await files()).toHaveLength(3);
+    for (const [f, left] of [["users/0123456789abcdef/galleries.json", []], ["library/owners.json", {}], ["library/slugs.json", {}]]) {
+      await readFile(path.join(dir, f)); await writeFile(path.join(dir, f), JSON.stringify(left));
+    }
+    await open(); await store.cards.idle();
+    expect(await files()).toEqual([]);
+    expect(JSON.parse(await readFile(path.join(dir, "library/cards.json"), "utf8"))).toEqual({});
+  });
   it("with nothing to draw it, a gallery is still described", async () => {
     store = new Store(dir); await store.init(""); await make(lib());
     expect(await told("abcdefghjkmn")).toContain("Rome"); expect(await pictured("abcdefghjkmn")).toBeNull();

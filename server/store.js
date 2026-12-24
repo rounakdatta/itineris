@@ -513,7 +513,12 @@ export class Store {
     await this.serialize(async () => {
       const owners = await this.#owners();
       const slugs = await this.slugs();
-      const pictures = new Set(Object.values(await this.#cardFile()).map((c) => c.file));
+      // A gallery deleted while an older version was running left its picture
+      // behind, still public: that version has never heard of them.
+      const cards = await this.#cardFile(), orphans = Object.keys(cards).filter((id) => !owners[id]);
+      for (const id of orphans) await this.#dropCard(cards, id);
+      if (orphans.length) await atomicWrite(this.paths.cards, cards);
+      const pictures = new Set(Object.values(cards).map((c) => c.file));
       for (const dir of [this.paths.pubGalleries, this.paths.previews]) {
         for (const f of await readdir(dir).catch(() => [])) {
           const name = f.replace(/\.(json|html)$/, "");
