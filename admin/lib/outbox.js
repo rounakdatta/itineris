@@ -115,11 +115,13 @@ export class Outbox {
 
   // Wire the wake-ups and load what is already queued.
   start(win = globalThis) {
-    win.addEventListener?.("online", () => { this.emit(); this.flush(); });
-    win.addEventListener?.("offline", () => this.emit());
-    win.document?.addEventListener?.("visibilitychange", () => { if (win.document.visibilityState === "visible") this.flush(); });
+    const back = () => { this.emit(); this.flush(); }, away = () => this.emit(), seen = () => { if (win.document.visibilityState === "visible") this.flush(); };
+    win.addEventListener?.("online", back); win.addEventListener?.("offline", away); win.document?.addEventListener?.("visibilitychange", seen);
+    this.unwire = () => { win.removeEventListener?.("online", back); win.removeEventListener?.("offline", away); win.document?.removeEventListener?.("visibilitychange", seen); };
     return this.init().then(() => this.flush());
   }
+  // What is on its way gets there; nothing else sets off.
+  stop() { this.ready = false; clearTimeout(this.timer); this.unwire?.(); }
 
   // `location` ({ lat, lng, name?, mapsUrl? }) places every photo of the batch
   // up front -- a shared Google Maps place, typically -- and wins over EXIF.
@@ -213,7 +215,7 @@ export class Outbox {
     try {
       let it;
       while ((it = this.nextItem())) {
-        if (!this.isOnline()) break;
+        if (!this.ready || !this.isOnline()) break;
         it.state = "uploading"; it.progress = 0; it.error = null;
         this.emit();
         // What goes up is what has been said by now. Somebody may place it, name
@@ -262,7 +264,7 @@ export class Outbox {
   // the `online` event does it.
   schedule() {
     clearTimeout(this.timer);
-    if (this.blocked) return;
+    if (this.blocked || !this.ready) return;
     const waiting = this.items.filter((i) => i.state === "waiting");
     if (!waiting.length) return;
     const delay = Math.max(250, Math.min(...waiting.map((i) => i.nextAt)) - this.now());

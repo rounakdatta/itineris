@@ -303,7 +303,7 @@
     const up = () => { online = true; if (fromCache || unread) refresh(); }, down = () => (online = false);
     const key = (e) => { if (e.key === "Escape" && !e.defaultPrevented && selectMode && !sheetOpen) exitSelect(); };
     window.addEventListener("online", up); window.addEventListener("offline", down); window.addEventListener("keydown", key);
-    return () => { unsub(); stopEdits?.(); clearTimeout(reading); window.removeEventListener("online", up); window.removeEventListener("offline", down); window.removeEventListener("keydown", key); };
+    return () => { unsub(); outbox.stop(); stopEdits?.(); clearTimeout(reading); window.removeEventListener("online", up); window.removeEventListener("offline", down); window.removeEventListener("keydown", key); };
   });
 
   // The line under the tabs is where the page speaks, wherever down the wall

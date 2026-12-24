@@ -1,7 +1,7 @@
 // @vitest-environment node
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 vi.mock("../admin/lib/exif.js", () => ({
   readExif: vi.fn(async () => ({ dateTimeOriginal: "2026:03:14 08:40:12", offset: "+08:00", lat: 1.28, lng: 103.84 })),
@@ -20,9 +20,11 @@ const one = (id, said) => (it) => it.id === id && said;
 const slow = (answer = created) => { const u = vi.fn(() => new Promise((ok, no) => { u.land = () => ok(answer()); u.fail = () => no(netErr()); })); return u; };
 const stored = async () => { const ob = make(vi.fn()); await ob.init(); return ob.items; };
 
-let now, online;
-const make = (upload) => new Outbox({ upload, now: () => now, isOnline: () => online });
-beforeEach(() => { globalThis.indexedDB = new IDBFactory(); now = 1_000_000; online = true; });
+let now, online, made;
+const make = (upload) => { const ob = new Outbox({ upload, now: () => now, isOnline: () => online }); made.push(ob); return ob; };
+beforeEach(() => { globalThis.indexedDB = new IDBFactory(); now = 1_000_000; online = true; made = []; });
+// Left running, one woke up in the next test and put its photo on that one's device.
+afterEach(() => { for (const ob of made) ob.stop(); });
 
 describe("Outbox", () => {
   it("queues instantly while offline and uploads once online", async () => {
@@ -246,6 +248,14 @@ describe("Outbox", () => {
     upload.fail = null; const [b] = await ob.add([file("b.jpg")]); await vi.waitFor(() => expect(upload.fail).toBeTruthy());
     await ob.remove(b); upload.fail(); await ob.idle();
     expect(ob.items).toEqual([]); expect(await stored()).toEqual([]);
+  });
+
+  it("stopped, it lets the one on its way get there and starts nothing else", async () => {
+    const upload = slow(), ob = make(upload); await ob.start(new EventTarget());
+    const [, b] = await ob.add([file("a.jpg"), file("b.jpg")]); await vi.waitFor(() => expect(upload.land).toBeTruthy());
+    ob.stop(); upload.land(); await ob.idle(); await ob.flush();
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect((await stored()).map((i) => i.id)).toEqual([b]);              // and that one waits for the next visit
   });
 
   it("schedules a wake-up for the earliest backoff", async () => {
