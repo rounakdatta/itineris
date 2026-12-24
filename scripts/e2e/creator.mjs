@@ -302,12 +302,11 @@ export async function queue({ ok, start, expect }) {
   await p.fill('.sheet input[aria-label="Add a tag"]', "queued"); await p.key("Enter");
   await p.press(".sheet .foot .btn", "Save");
   ok("...and that is kept with it", (await p.gone(".sheet")) && await p.until(() => /queued/.test(document.querySelector(".tile .tags")?.textContent ?? "")));
-  await p.press(".queue .btn", "Retry now"); await sleep(500);
-  ok("asked to try again with no network, it does not pretend", (await p.count(".arrivals .tile")) === 2 && /^Offline/.test(await status()), await status());
+  ok("with no network there is no Retry to press for nothing", !(await p.has(".queue .btn")) && /^Offline/.test(await status()), await status());
 
   w.edge.state.failPattern = /\/creator\/api\/upload/;
   await p.page.setOfflineMode(false);
-  ok("network back, server not: it keeps trying, and says so", await p.until(() => /^Connection trouble — retrying 2 photos/.test(document.querySelector(".queue .status")?.textContent.trim() ?? ""), 25000), await status());
+  ok("network back, server not: it keeps trying, says so, and can be hurried", (await p.until(() => /^Connection trouble — retrying 2 photos/.test(document.querySelector(".queue .status")?.textContent.trim() ?? ""), 25000)) && (await p.text(".queue .btn")) === "Retry now", await status());
   await p.shot("2-retrying");
   await p.reload(".arrivals .tile");
   ok("a reload loses nothing", (await p.count(".arrivals .tile")) === 2 && /queued/.test(await p.text(".tile .tags")));

@@ -19,12 +19,16 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 beforeEach(() => vi.clearAllMocks());
 
 describe("Arrivals: on their way up", () => {
-  it("offline: says so, counts the photos, offers Retry, tiles are tappable", async () => {
+  it("offline: says so, counts the photos, tiles are tappable, and Retry waits for a network", async () => {
     const outbox = fakeOutbox(), onEdit = vi.fn();
-    show({ outbox, onEdit, queue: q({ online: false, items: [item({ id: "a", tags: ["food"] }), item({ id: "b" })] }) });
-    expect(screen.getByRole("status")).toHaveTextContent("Offline — 2 photos will upload when you're back");
+    const items = [item({ id: "a", tags: ["food"] }), item({ id: "b" })];
+    const { rerender } = show({ outbox, onEdit, queue: q({ items }) });
     await press("Retry now");
     expect(outbox.retryNow).toHaveBeenCalled();
+    await rerender({ queue: q({ online: false, items }) });
+    expect(screen.getByRole("status")).toHaveTextContent("Offline — 2 photos will upload when you're back");
+    // The queue will not try without a network, so the button did nothing.
+    expect(screen.queryByRole("button", { name: "Retry now" })).toBeNull();
     await press("Edit queued photo a.jpg");
     expect(onEdit).toHaveBeenCalledWith("a");
     await press("Remove b.jpg from the queue");

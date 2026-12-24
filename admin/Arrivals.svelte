@@ -109,8 +109,9 @@
     {#if status}
       <div class="queue" role="region" aria-label="Upload queue">
         <p class="status {status.kind}" role="status">{status.text}</p>
+        <!-- Offline there is nothing to press: they leave by themselves. -->
         {#if status.kind === "blocked"}<button class="btn small" onclick={signIn}>Sign in</button>
-        {:else if status.kind !== "busy" && total}<button class="btn small" onclick={() => outbox.retryNow()}>Retry now</button>{/if}
+        {:else if status.kind === "retrying" || status.kind === "rejected"}<button class="btn small" onclick={() => outbox.retryNow()}>Retry now</button>{/if}
       </div>
     {:else if headline}
       <div class="top">
