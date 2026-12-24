@@ -1,12 +1,11 @@
 import { createHash } from "node:crypto";
-import { mkdir, writeFile, access } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import sharp from "sharp";
 import exifr from "exifr";
 import { localIso } from "./time.js";
 import { isVideo, probe, posterFrame, transcode, videoTime, MAX_VIDEO_SECONDS, VIDEO_MAX_EDGE } from "./video.js";
-import { rename, unlink, mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
 
 // One small pod, occasional bursts of very large phone photos: trade throughput
 // for a bounded peak. Single libvips thread, no operation cache.
@@ -43,7 +42,15 @@ async function readExif(buf) {
   };
 }
 
-// Photo or video, by what the phone said it was and by the file's name.
+// A file is called after the bytes in it: the same one is the same photo, and
+// what is made of it can be cached for ever, because it can never change meaning.
+export const idOf = (buf) => `p${createHash("sha256").update(buf).digest("hex").slice(0, 16)}`;
+
+// One uploaded file -> what it needs on disk, and its moment. Photo or video, by
+// what the phone said it was and by the file's name. Whether it is here already
+// is for the library to say, and not for the disk: an original outlives its
+// photo on purpose, and taking it for the photo made one that was deleted and
+// added again "already here", and nowhere to be seen.
 export function ingestMedia(buf, filename, mime, opts) {
   return isVideo(filename, mime) ? ingestVideo(buf, filename, opts) : ingestPhoto(buf, filename, opts);
 }
@@ -51,6 +58,15 @@ export function ingestMedia(buf, filename, mime, opts) {
 // Where one person's files live. `uid` is absent only in the server harness's
 // oldest fixtures, which predate there being more than one person.
 const homes = (uid) => ({ media: uid ? `media/${uid}` : "media", originals: uid ? `originals/${uid}` : "originals" });
+
+// The original, kept. One that is there already is left alone: written again on
+// a full disk, it would be the only copy that went. True when it was written.
+async function keep(file, buf) {
+  if ((await stat(file).catch(() => null))?.size === buf.length) return false;
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, buf);
+  return true;
+}
 
 // The three photo tiers from any raster buffer (a photo, or a video's poster frame).
 // `home` is the owner's media folder: two people who upload the same bytes must
@@ -70,19 +86,12 @@ async function tiers(buf, dataDir, hash, home) {
 
 // One uploaded video -> the original kept, an H.264 copy every browser plays,
 // a poster frame in the photo tiers, and a moment whose media.type is "video".
-// The original is written FIRST, so a retry of a long upload (the phone gave
-// up waiting while ffmpeg worked) sees a duplicate instead of transcoding twice.
-export async function ingestVideo(buf, filename, { dataDir, email, uid }) {
-  const home = homes(uid);
-  const hash = createHash("sha256").update(buf).digest("hex").slice(0, 16);
-  const id = `p${hash}`;
+async function ingestVideo(buf, filename, { id = idOf(buf), dataDir, email, uid }) {
+  const home = homes(uid), hash = id.slice(1);
   const ext = (path.extname(filename || "").toLowerCase().replace(/[^a-z0-9.]/g, "") || ".mp4").slice(0, 8);
   const originalRel = `${home.originals}/${hash}${ext}`;
   const originalAbs = path.join(dataDir, originalRel);
-  if (await exists(originalAbs)) return { id, duplicate: true };
-  await mkdir(path.join(dataDir, home.originals), { recursive: true });
-  await mkdir(path.join(dataDir, home.media), { recursive: true });
-  await writeFile(originalAbs, buf);
+  const written = await keep(originalAbs, buf);
   const tmp = await mkdtemp(path.join(os.tmpdir(), "itineris-video-"));
   try {
     const info = await probe(originalAbs);
@@ -92,42 +101,33 @@ export async function ingestVideo(buf, filename, { dataDir, email, uid }) {
     const srcRel = `${home.media}/${hash}-${VIDEO_MAX_EDGE}.mp4`;
     const tmpOut = path.join(tmp, "out.mp4");
     await transcode(originalAbs, tmpOut);
-    await rename(tmpOut, path.join(dataDir, srcRel)).catch(async () => { await writeFile(path.join(dataDir, srcRel), await (await import("node:fs/promises")).readFile(tmpOut)); });
+    await rename(tmpOut, path.join(dataDir, srcRel)).catch(async () => { await writeFile(path.join(dataDir, srcRel), await readFile(tmpOut)); });
     const scale = Math.min(1, VIDEO_MAX_EDGE / Math.max(info.width, info.height));
     const w = Math.round(info.width * scale), h = Math.round(info.height * scale);
     const when = videoTime(info);
     const t = when?.t ?? localIso({}).t, tz = when?.tz ?? "unknown";
     return {
-      id, duplicate: false,
-      moment: {
-        id, t, tz,
-        lat: info.gps?.lat ?? null, lng: info.gps?.lng ?? null,
-        place: "", caption: "", tags: [],
-        media: { type: "video", src: srcRel, w, h, poster: poster.large, medium: poster.medium, thumb: poster.thumb, duration: info.duration, original: originalRel },
-        camera: null,
-        uploadedBy: email, uploadedAt: new Date().toISOString(), filename: path.basename(filename || ""),
-      },
+      id, t, tz,
+      lat: info.gps?.lat ?? null, lng: info.gps?.lng ?? null,
+      place: "", caption: "", tags: [],
+      media: { type: "video", src: srcRel, w, h, poster: poster.large, medium: poster.medium, thumb: poster.thumb, duration: info.duration, original: originalRel },
+      camera: null,
+      uploadedBy: email, uploadedAt: new Date().toISOString(), filename: path.basename(filename || ""),
     };
   } catch (e) {
-    await unlink(originalAbs).catch(() => {});   // a failed video must not count as a duplicate next time
+    if (written) await unlink(originalAbs).catch(() => {});   // nothing came of it; one that was kept before stays
     throw e;
   } finally { await rm(tmp, { recursive: true, force: true }).catch(() => {}); }
 }
 
-// One uploaded file -> derivatives on disk + a moment record.
-// Files are named by content hash: identical bytes are the same moment, and
-// derivative URLs can be cached forever because they can never change meaning.
-export async function ingestPhoto(buf, filename, { dataDir, email, uid }) {
-  const home = homes(uid);
-  const hash = createHash("sha256").update(buf).digest("hex").slice(0, 16);
-  const id = `p${hash}`;
+// One uploaded photo -> the original kept, the three tiers, and a moment.
+async function ingestPhoto(buf, filename, { id = idOf(buf), dataDir, email, uid }) {
+  const home = homes(uid), hash = id.slice(1);
   const ext = (path.extname(filename || "").toLowerCase().replace(/[^a-z0-9.]/g, "") || ".jpg").slice(0, 8);
   const originalRel = `${home.originals}/${hash}${ext}`;
   const largeRel = `${home.media}/${hash}-${LARGE}.webp`;
   const mediumRel = `${home.media}/${hash}-${MEDIUM}.webp`;
   const thumbRel = `${home.media}/${hash}-${THUMB}.webp`;
-
-  if (await exists(path.join(dataDir, originalRel))) return { id, duplicate: true };
 
   const exif = await readExif(buf);
   const { t, tz } = localIso(exif);
@@ -146,23 +146,19 @@ export async function ingestPhoto(buf, filename, { dataDir, email, uid }) {
     .resize({ width: THUMB, height: THUMB, fit: "inside", withoutEnlargement: true })
     .webp({ quality: 74 }).toBuffer();
 
-  await mkdir(path.join(dataDir, home.originals), { recursive: true });
+  await keep(path.join(dataDir, originalRel), buf);
   await mkdir(path.join(dataDir, home.media), { recursive: true });
-  await writeFile(path.join(dataDir, originalRel), buf);
   await writeFile(path.join(dataDir, largeRel), large.data);
   await writeFile(path.join(dataDir, mediumRel), medium);
   await writeFile(path.join(dataDir, thumbRel), thumb);
 
   return {
-    id, duplicate: false,
-    moment: {
-      id, t, tz,
-      lat: exif.lat, lng: exif.lng,
-      place: "", caption: "", tags: [],
-      media: { type: "photo", src: largeRel, w: large.info.width, h: large.info.height, medium: mediumRel, thumb: thumbRel, original: originalRel },
-      camera: exif.camera,
-      uploadedBy: email, uploadedAt: new Date().toISOString(), filename: path.basename(filename || ""),
-    },
+    id, t, tz,
+    lat: exif.lat, lng: exif.lng,
+    place: "", caption: "", tags: [],
+    media: { type: "photo", src: largeRel, w: large.info.width, h: large.info.height, medium: mediumRel, thumb: thumbRel, original: originalRel },
+    camera: exif.camera,
+    uploadedBy: email, uploadedAt: new Date().toISOString(), filename: path.basename(filename || ""),
   };
 }
 

@@ -149,6 +149,9 @@ export class Library {
   // never interleave -- with other writes of this person's OR anyone else's.
   #run(fn) {
     return this.store.serialize(async () => {
+      // Housekeeping can start on the old library and still be at it when
+      // somebody signs in and it becomes theirs. Written now, it would be back.
+      if (this.uid === LEGACY && !(await exists(this.paths.moments))) return [];
       const r = await fn();
       // `locked`: we are already inside the queue. Asking materialize to take
       // it again waits for a turn that cannot come until we return -- which is

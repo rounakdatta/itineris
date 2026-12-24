@@ -156,6 +156,14 @@ try {
     ok("960px tier written for phones", a.media.medium?.endsWith("-960.webp") && (await exists(path.join(d1, a.media.medium))) && (await sharp(path.join(d1, a.media.medium)).metadata()).width === 960);
     const again = await s1.upload([["a2.jpg", A]]);
     ok("same bytes -> duplicate", again.body.created.length === 0 && again.body.duplicates[0].id === a.id);
+    // The answer to a phone can get lost. When it asks again, it has to know
+    // whether that is its own photo or one that was here before.
+    const T = [["t.jpg", await jpeg({ seed: 31, w: 800, h: 600 })]];
+    const tried = (await s1.upload(T, { uploadId: "phone-1", gallery: "sg2026demo" })).body.created[0];
+    const retry = (await s1.upload(T, { uploadId: "phone-1" })).body.duplicates[0], other = (await s1.upload(T, { uploadId: "laptop-9" })).body.duplicates[0];
+    ok("a try whose answer got lost is known by the name it went up under", retry.id === tried.id && retry.uploadId === "phone-1" && other.uploadId === "phone-1");
+    ok("...which is nobody else's business", !(await readFile(path.join(d1, "data", "galleries", "sg2026demo.json"), "utf8")).includes("phone-1"));
+    await s1.api("DELETE", `/creator/api/moments/${tried.id}`);
 
     // --- galleries CRUD ---
     const bad = await s1.api("POST", "/creator/api/galleries", { title: "   " });
@@ -166,7 +174,7 @@ try {
     ok("unknown ids are dropped", !g.body.momentIds.includes("nope"));
     let gf = await readJson(path.join(d1, "data", "galleries", `${gid}.json`));
     ok("public file materialised with 1 moment", gf.moments.length === 1 && gf.moments[0].id === a.id && gf.title === "For the family");
-    const PRIVATE = ["uploadedBy", "uploadedAt", "editedBy", "filename", "camera", "original", "createdBy"];
+    const PRIVATE = ["uploadedBy", "uploadedAt", "editedBy", "filename", "camera", "original", "createdBy", "uploadId"];
     const leaked = PRIVATE.filter((k) => JSON.stringify(gf).includes(`"${k}"`));
     ok("public projection leaks nothing private", leaked.length === 0, leaked.join(",") || "clean");
     ok("public projection keeps what the viewer needs", ["id", "t", "lat", "lng", "place", "caption", "tags", "media"].every((k) => k in gf.moments[0]) && "thumb" in gf.moments[0].media && "medium" in gf.moments[0].media);
@@ -331,6 +339,14 @@ try {
         ok("...published with type, poster and duration, never the original", pubV?.media.type === "video" && pubV.media.poster && pubV.media.duration && !pubV.media.original, JSON.stringify(pubV?.media));
         const delV = await s1.api("DELETE", `/creator/api/moments/${vid.id}`);
         ok("deleting a video removes its copy and poster tiers, keeps the original", delV.status === 200 && !(await exists(path.join(d1, vid.media.src))) && !(await exists(path.join(d1, vid.media.poster))) && (await exists(path.join(d1, vid.media.original))));
+        // The line drops while ffmpeg is at work, and the phone sends it again.
+        // "Already here" used to come back at once, about a video that was not:
+        // what was written about it had nobody to go to.
+        const send = async () => { const { body } = await s1.upload([["clip.mp4", await readFile(clip)]], { uploadId: "phone-2" }); return { ...body, there: (await s1.api("GET", "/creator/api/moments")).body.filter((m) => m.id === vid.id).length }; };
+        const [one, two] = await Promise.all([send(), send()]);
+        ok("deleted, it can be added again; sent twice at once, it is made once", one.created.length + two.created.length === 1 && one.duplicates.length + two.duplicates.length === 1 && (await exists(path.join(d1, vid.media.src))), JSON.stringify([one, two]).slice(0, 200));
+        ok("...and nobody is told it is here before it is", one.there === 1 && two.there === 1, `${one.there} ${two.there}`);
+        await s1.api("DELETE", `/creator/api/moments/${vid.id}`);
       }
     }
 
@@ -339,6 +355,11 @@ try {
     ok("DELETE moment keeps original, removes derivatives", del.status === 200 && (await exists(path.join(d1, c.media.original))) && !(await exists(path.join(d1, c.media.src))) && !(await exists(path.join(d1, c.media.medium))));
     gf = await readJson(path.join(d1, "data", "galleries", `${gid}.json`));
     ok("deleted moment gone from public galleries", !gf.moments.some((m) => m.id === c.id) && !(await readJson(path.join(d1, "data", "galleries", "sg2026demo.json"))).moments.some((m) => m.id === c.id));
+    const kept = await readFile(path.join(d1, c.media.original));
+    const back = (await s1.upload([["c.jpg", C]])).body, inLib = (await s1.api("GET", "/creator/api/moments")).body.filter((m) => m.id === c.id);
+    ok("a deleted photo can be added again", back.created[0]?.id === c.id && back.duplicates.length === 0 && inLib.length === 1 && (await exists(path.join(d1, c.media.src))) && (await exists(path.join(d1, c.media.medium))), JSON.stringify(back.duplicates));
+    ok("...as a new one: private, and its original is the one that was kept", inLib[0]?.galleries.length === 0 && kept.equals(await readFile(path.join(d1, c.media.original))));
+    await s1.api("DELETE", `/creator/api/moments/${c.id}`);
     const gdel = await s1.api("DELETE", `/creator/api/galleries/${gid}`);
     ok("DELETE gallery removes its public file", gdel.status === 200 && !(await exists(path.join(d1, "data", "galleries", `${gid}.json`))));
     ok("...and home.json since it was home", !(await exists(path.join(d1, "data", "home.json"))));

@@ -7,7 +7,7 @@ import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Store, token, TOKEN_RE, hopsOf } from "./store.js";
-import { ingestMedia, backfillMedium, MEDIUM } from "./ingest.js";
+import { ingestMedia, idOf, backfillMedium, MEDIUM } from "./ingest.js";
 import { CardQueue, drawCard } from "./card.js";
 import { escapeHtml } from "./preview.js";
 import { isLocalIso } from "./time.js";
@@ -285,6 +285,17 @@ function momentPatch(patch, email) {
   return { upd: { ...upd, editedBy: email, editedAt: new Date().toISOString() }, captions: caps.apply ?? null };
 }
 
+// One try at a time for one file. A phone that lost its line halfway through a
+// video sends it again while the first is still being made: it waits for that
+// one, and finds it in the library.
+const turns = new Map();
+function inTurn(key, fn) {
+  const turn = (turns.get(key) ?? Promise.resolve()).then(fn);
+  const over = turn.catch(() => {}).then(() => { if (turns.get(key) === over) turns.delete(key); });
+  turns.set(key, over);
+  return turn;
+}
+
 app.post(`${BASE}/api/upload`, bodyLimit({ maxSize: MAX_UPLOAD }), async (c) => {
   const lib = c.get("lib"), who = c.get("who");
   const body = await c.req.parseBody({ all: true });
@@ -308,20 +319,22 @@ app.post(`${BASE}/api/upload`, bodyLimit({ maxSize: MAX_UPLOAD }), async (c) => 
     ...(Array.isArray(meta.galleries) ? meta.galleries.filter((g) => typeof g === "string" && TOKEN_RE.test(g)) : []),
   ].filter((g) => mine.has(g)));
 
+  // What the device calls this upload. A duplicate that came up under the same
+  // name is a try whose answer got lost, and not a photo that was here before.
+  const uploadId = typeof body.uploadId === "string" ? body.uploadId.slice(0, 64) : "";
+
   const created = [], duplicates = [], errors = [];
   for (const f of files) {
-    try {
-      const r = await ingestMedia(Buffer.from(await f.arrayBuffer()), f.name, f.type, { dataDir: DATA_DIR, email: who.email, uid: who.uid });
-      if (r.duplicate) duplicates.push({ id: r.id, filename: f.name });
-      else created.push({ ...r.moment, ...upd, tz: upd.t ? "manual" : r.moment.tz });
-    } catch (e) {
-      errors.push({ filename: f.name, error: e.message });
-    }
-  }
-  if (created.length) {
-    await lib.updateMoments((list) => {
-      const have = new Set(list.map((m) => m.id));
-      return [...list, ...created.filter((m) => !have.has(m.id))];
+    const buf = Buffer.from(await f.arrayBuffer()), id = idOf(buf);
+    await inTurn(`${who.uid}/${id}`, async () => {
+      const here = (await lib.moments()).find((m) => m.id === id);
+      if (here) return duplicates.push({ ...here, filename: f.name });
+      let made;
+      try { made = await ingestMedia(buf, f.name, f.type, { id, dataDir: DATA_DIR, email: who.email, uid: who.uid }); }
+      catch (e) { return errors.push({ filename: f.name, error: e.message }); }
+      const moment = { ...made, ...upd, tz: upd.t ? "manual" : made.tz, ...(uploadId ? { uploadId } : {}) };
+      await lib.updateMoments((list) => [...list, moment]);
+      created.push(moment);
     });
   }
   const touched = [...created.map((m) => m.id), ...duplicates.map((d) => d.id)];
