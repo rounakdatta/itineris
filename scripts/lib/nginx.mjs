@@ -9,11 +9,12 @@ const ROOT = path.resolve(import.meta.dirname, "../..");
 const NIX = "nix --extra-experimental-features nix-command --extra-experimental-features flakes";
 const quiet = { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] };
 
-// $NGINX, else whatever is on the PATH, else nix.
+// $NGINX, else whatever is on the PATH, else nix. Looked for once.
+let found = process.env.NGINX;
 function find() {
-  if (process.env.NGINX) return process.env.NGINX;
-  try { return execSync("command -v nginx", quiet).trim(); } catch { /* not installed */ }
-  return path.join(execSync(`${NIX} build nixpkgs#nginx --no-link --print-out-paths`, quiet).trim().split("\n").pop(), "bin/nginx");
+  if (found) return found;
+  try { return (found = execSync("command -v nginx", quiet).trim()); } catch { /* not installed */ }
+  return (found = path.join(execSync(`${NIX} build nixpkgs#nginx --no-link --print-out-paths`, quiet).trim().split("\n").pop(), "bin/nginx"));
 }
 
 export async function serveLikeProduction({ dir, dataDir, port, creator, config = null }) {
@@ -40,7 +41,7 @@ export async function serveLikeProduction({ dir, dataDir, port, creator, config 
   writeFileSync(at("conf/nginx.conf"), `pid ${at("nginx.pid")};\nerror_log ${at("logs/error.log")};\nevents {}\nhttp {\n  include ${mime};\n  access_log ${at("logs/access.log")};\n  ${temp}\n  include ${at("conf/default.conf")};\n}\n`);
   let running = null;
   const nginx = {
-    url,
+    url, docroot: at("docroot"),
     async start() {
       running = spawn(bin, ["-c", at("conf/nginx.conf"), "-p", dir, "-g", "daemon off;"], { stdio: "ignore" });
       for (let i = 0; i < 300; i++) { try { if ((await fetch(`${url}/healthz`)).ok) return nginx; } catch { /* starting */ } await new Promise((r) => setTimeout(r, 50)); }

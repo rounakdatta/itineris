@@ -23,9 +23,7 @@
     "test:e2e": "node scripts/e2e.mjs",
     "shot:live": "node scripts/shot-live.mjs",
     "check:live": "node scripts/check-live-offline.mjs",
-    "test:previews": "node scripts/test-previews.mjs",
-    "test:pinch": "node scripts/pinch.mjs",
-    "pretest:pinch": "node scripts/make-seed.js"
+    "test:previews": "node scripts/test-previews.mjs"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^5.0.0",

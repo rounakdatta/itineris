@@ -28,10 +28,19 @@ export function resolveBrowserEnv(scratch) {
   return env;
 }
 
-// `identity` adds the forward-auth header ONLY to requests for that origin --
-// a page-wide extra header would turn every cross-origin fetch (map tiles!)
-// into a CORS preflight the CDN rejects, which never happens in production.
-export async function launch({ width = 390, height = 844, mobile = true, env = process.env, identity = null, extraArgs = [], userDataDir = undefined } = {}) {
+// Anything a user would experience as "broken" ends up in the list. The open
+// map tiles come off somebody else's network and are nobody's fault here, and a
+// download that stops because the page was left is not a failure.
+export function watch(page, problems = []) {
+  const tiles = /cartocdn|basemaps/;
+  page.on("console", (m) => { if (m.type() === "error" && !tiles.test(`${m.text()} ${m.location()?.url ?? ""}`)) problems.push(`console.error: ${m.text()} @ ${m.location()?.url ?? ""}`); });
+  page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
+  page.on("requestfailed", (r) => { if (!tiles.test(r.url()) && r.failure()?.errorText !== "net::ERR_ABORTED") problems.push(`requestfailed: ${r.url()} ${r.failure()?.errorText ?? ""}`); });
+  page.on("response", (r) => { if (r.status() >= 400 && !tiles.test(r.url())) problems.push(`http ${r.status()}: ${r.url()}`); });
+  return problems;
+}
+
+export async function launch({ width = 390, height = 844, mobile = true, env = process.env, extraArgs = [], userDataDir = undefined } = {}) {
   const browser = await puppeteer.launch({
     executablePath: env.CHROMIUM,
     headless: true,
@@ -47,18 +56,7 @@ export async function launch({ width = 390, height = 844, mobile = true, env = p
   });
   const page = await browser.newPage();
   await page.setViewport({ width, height, deviceScaleFactor: 2, isMobile: mobile, hasTouch: mobile });
-  // Identity is NOT injected here: request interception never sees a service
-  // worker's script fetch or the fetches the worker makes. scripts/lib/authproxy.mjs
-  // plays Traefik instead. `identity` is accepted for compatibility and ignored.
-  void identity;
-
-  // Anything a user would experience as "broken" ends up here.
-  const problems = [];
-  page.on("console", (m) => { if (m.type() === "error") problems.push(`console.error: ${m.text()} @ ${m.location()?.url ?? ""}`); });
-  page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
-  page.on("requestfailed", (r) => { if (!/cartocdn|basemaps/.test(r.url())) problems.push(`requestfailed: ${r.url()} ${r.failure()?.errorText ?? ""}`); });
-  page.on("response", (r) => { if (r.status() >= 400 && !/cartocdn|basemaps/.test(r.url())) problems.push(`http ${r.status()}: ${r.url()}`); });
-
+  const problems = watch(page);
   return { browser, page, problems };
 }
 
@@ -85,16 +83,6 @@ export async function swipe(page, [x0, y0], [x1, y1], { steps = 14, holdMs = 0 }
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const text = (page, sel) => page.$eval(sel, (el) => el.textContent.trim()).catch(() => null);
 export const count = (page, sel) => page.$$eval(sel, (els) => els.length);
-
-// A tap as the app sees it (pointerdown + pointerup at a point) without the
-// CDP round-trip between touchstart and touchend, which under load exceeds any
-// sane tap threshold. Swipes stay real touch input.
-export const tapAt = (page, x, y) => page.evaluate((x, y) => {
-  const el = document.elementFromPoint(x, y);
-  const o = { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 1, pointerType: "touch", isPrimary: true };
-  el.dispatchEvent(new PointerEvent("pointerdown", o));
-  el.dispatchEvent(new PointerEvent("pointerup", o));
-}, x, y);
 
 // puppeteer's page.setOfflineMode reaches the page only; a service worker's own
 // fetches keep their network. Emulate on every worker target of the origin too,

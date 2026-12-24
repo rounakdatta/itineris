@@ -6,7 +6,7 @@ import { launch, resolveBrowserEnv, shot, sleep, count } from "./browser.mjs";
 
 const SCRATCH = process.env.SCRATCH ?? "/tmp/itineris-shots";
 const [base = "https://itineris.taptappers.club", ...paths] = process.argv.slice(2);
-const targets = paths.length ? paths : ["/", "/#m/m010", "/#wall"];
+const targets = paths.length ? paths : ["/", "/#m/m010"];
 let fail = 0;
 const ok = (name, cond, extra = "") => { console.log(`  ${cond ? "ok  " : "FAIL"}  ${name}${extra ? "  " + extra : ""}`); if (!cond) fail++; };
 mkdirSync(path.join(SCRATCH, "shots"), { recursive: true });
