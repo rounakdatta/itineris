@@ -1,206 +1,120 @@
 <script>
-  import { api, galleryUrl, galleryPath, copyText } from "./lib/api.js";
-  import { slugProblem, cleanSlug, slugFrom } from "../server/slug.js";
+  // Every gallery as it will be met: its name, when it was, what somebody said
+  // about it, its photographs, and the link.
+  import { api, stillUrl } from "./lib/api.js";
+  import { byTime, contactSheet, shapeOf } from "./lib/wall.js";
+  import { placesIn } from "./lib/suggest.js";
+  import { dateSpan } from "../src/lib/itinerary.js";
   import { short, exact } from "../server/count.js";
+  import Icon from "../src/components/Icon.svelte";
+  import GalleryForm from "./GalleryForm.svelte";
+  import GalleryLink from "./GalleryLink.svelte";
 
-  // `momentCount` / `openNow`: arriving here from the nudge on the Photos tab,
-  // with photos waiting and no gallery yet. The form opens already offering to
-  // start the gallery with everything -- a first gallery that comes out empty
-  // is a dead end, and "now go back and select them" is a chore nobody should
-  // have to be told about.
-  let { galleries, tracks = [], momentIds = [], openNow = false, onChange, onShow } = $props();
-  const momentCount = $derived(momentIds.length);
+  let { galleries, moments = [], tracks = [], owner = false, onChange, onShow } = $props();
   let creating = $state(false);
-  let withAll = $state(true);
-  // Off by default: a gallery of photos taken in one room does not want a
-  // thread drawn across it, and an option that arrives switched on is an
-  // option somebody has to notice and undo.
-  let route = $state(false);
-  let title = $state("");
-  let description = $state("");
-  // The gallery's own name in the URL. Never filled in automatically: a link
-  // somebody is going to share should be one they chose.
-  let slug = $state("");
-  const slugIssue = $derived(slug.trim() ? slugProblem(slug) : null);
-  let editingId = $state(null);
+  let editing = $state(null);
+  let deleting = $state(null);
   let busy = $state(false);
   let error = $state(null);
-  let copied = $state(null);     // the gallery whose link is on the clipboard
-  let copyFailed = $state(null); // ...or the one whose copy the browser refused
 
-  // `title`/`description` are shared by the new-gallery form and the edit form,
-  // so both have to be seeded when they open: editing a gallery and cancelling
-  // used to leave its title sitting in the New gallery form.
-  function startCreate() { title = ""; description = ""; slug = ""; withAll = true; route = false; creating = true; }
-  // Opening straight into the form when that is what the last tap asked for --
-  // once. Re-reading the condition after the gallery was made found
-  // `galleries` still empty for the moment before the refresh landed, and
-  // helpfully opened a second, empty form on top of the result.
-  let obliged = false;
-  $effect(() => { if (openNow && !obliged) { obliged = true; startCreate(); } });
-  function startEdit(g) { title = g.title; description = g.description ?? ""; slug = g.slug ?? ""; route = g.route === true; editingId = g.id; }
+  const byId = $derived(new Map(moments.map((m) => [m.id, m])));
+  // Newest first: the one somebody has just made is the one they came back for.
+  const rows = $derived([...galleries].sort((a, b) => ((b.createdAt ?? "") > (a.createdAt ?? "") ? 1 : (b.createdAt ?? "") < (a.createdAt ?? "") ? -1 : 0)).map((g) => {
+    const photos = (g.momentIds ?? []).map((id) => byId.get(id)).filter(Boolean).sort(byTime);
+    return { g, photos, when: dateSpan(photos), places: placesIn(photos).length };
+  }));
+  const say = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
-  async function run(fn) { busy = true; error = null; try { await fn(); onChange?.(); } catch (e) { error = e.message; } finally { busy = false; } }
-  const create = () => run(async () => {
-    await api.createGallery({ title, description, slug: cleanSlug(slug) || null, home: galleries.length === 0, ...(withAll && momentCount ? { momentIds } : {}) });
-    title = ""; description = ""; slug = ""; creating = false;
-  });
-  const save = (g) => run(async () => { await api.patchGallery(g.id, { title, description, slug: cleanSlug(slug) || null, route }); editingId = null; });
-  const setHome = (g) => run(() => api.patchGallery(g.id, { home: !g.home }));
-  const remove = (g) => { if (window.confirm(`Delete “${g.title}”? Its link stops working. Photos stay in the library.`)) run(() => api.removeGallery(g.id)); };
-  const toggleTrack = (g, tid) => run(() => api.patchGallery(g.id, (g.trackIds ?? []).includes(tid) ? { removeTracks: [tid] } : { addTracks: [tid] }));
-  async function copy(g) {
-    const ok = await copyText(galleryUrl(g));
-    copied = ok ? g.id : null; copyFailed = ok ? null : g.id;
-    setTimeout(() => { copied = null; copyFailed = null; }, 1600);
+  async function remove(g) {
+    busy = true; error = null;
+    try { await api.removeGallery(g.id); deleting = editing = null; await onChange?.(); }
+    catch (e) { error = e.message; }
+    finally { busy = false; }
   }
 </script>
 
-{#snippet routeField()}
-  <label class="opt">
-    <input type="checkbox" bind:checked={route} />
-    <span>
-      Draw the walk between places
-      <span class="muted small">A dotted thread from each stop to the next, with how far it was.</span>
-    </span>
-  </label>
-{/snippet}
-
-{#snippet slugField()}
-  <label class="slug">
-    <span class="muted small">Its own web address (optional)</span>
-    <span class="row">
-      <span class="host">{location.host}/</span>
-      <input bind:value={slug} maxlength="40" spellcheck="false" autocapitalize="none" autocorrect="off"
-        placeholder={slugFrom(title) || "singaporeeats"} aria-label="Web address" aria-invalid={!!slugIssue} />
-    </span>
-    {#if slugIssue}
-      <span class="err small" role="alert">{slugIssue}</span>
-    {:else}
-      <span class="muted small">The /g/… link keeps working either way, so nothing you have already shared breaks.</span>
-    {/if}
-  </label>
-{/snippet}
-
-<section class="intro" class:blank={!galleries.length && !creating}>
-  {#if !galleries.length && !creating}
-    <!-- The same shape as the Photos tab's first screen: a mark, one line of
-         what this is, one thing to do. The five-sentence paragraph that used
-         to be here explained galleries to somebody who had not made one yet
-         and could not picture the thing being explained. -->
-    <svg class="mark" viewBox="0 0 24 24" width="30" height="30" aria-hidden="true">
-      <path d="M9.4 7.3h9.1a1.6 1.6 0 0 1 1.6 1.6v7.8a1.6 1.6 0 0 1-1.6 1.6H9.4a1.6 1.6 0 0 1-1.6-1.6V8.9a1.6 1.6 0 0 1 1.6-1.6Z" fill="none" stroke="currentColor" stroke-width="1.5" />
-      <path d="M4.9 15.6a1.6 1.6 0 0 1-1.1-1.5V6.3a1.6 1.6 0 0 1 1.6-1.6h9.1a1.6 1.6 0 0 1 1.5 1.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-    </svg>
+{#if creating}
+  <section class="new">
+    <GalleryForm everything lead={!galleries.length} momentIds={moments.map((m) => m.id)} first={!galleries.length}
+      onSaved={() => { creating = false; onChange?.(); }} onCancel={() => { creating = false; }} />
+  </section>
+{:else if !galleries.length}
+  <section class="none">
     <h2>A gallery is a link</h2>
-    <p class="muted">Put photos in one, share the link. Make another for another group — a photo can be in as many as you like.</p>
-    <button class="btn primary" onclick={startCreate}>{momentCount ? "Make your first gallery" : "New gallery"}</button>
-  {:else if !creating}
-    <p class="muted">A gallery is a link. Put any subset of photos in it, share the link with one group, make another for another group. Photos can be in as many as you like, and uploads are private until they're in one.</p>
-    <button class="btn primary" onclick={startCreate}>New gallery</button>
-  {:else}
-    <form class="new" onsubmit={(e) => { e.preventDefault(); if (title.trim()) create(); }}>
-      <input bind:value={title} placeholder="Title — e.g. Singapore, for the family" maxlength="120" aria-label="Title" />
-      <input bind:value={description} placeholder="A line of description (optional)" maxlength="1000" aria-label="Description" />
-      {@render slugField()}
-      {@render routeField()}
-      {#if momentCount}
-        <label class="opt"><input type="checkbox" bind:checked={withAll} /> <span>Start it with all {momentCount} photo{momentCount === 1 ? "" : "s"}{#if galleries.length}{" you have"}{/if}</span></label>
-      {/if}
-      <div class="actions"><button class="btn primary" type="submit" disabled={busy || !title.trim() || !!slugIssue}>Create</button><button class="btn" type="button" onclick={() => (creating = false)}>Cancel</button></div>
-    </form>
-  {/if}
-  {#if error}<p class="err" role="alert">{error}</p>{/if}
-</section>
+    <p>Put photos in one and send the link. Make another for somebody else: a photo can be in as many as you like.</p>
+    <button class="sign" onclick={() => (creating = true)}>{moments.length ? "Make your first gallery" : "New gallery"}</button>
+  </section>
+{:else}
+  <div class="top"><button class="btn" onclick={() => (creating = true)}><Icon name="plus" size={18} />New gallery</button></div>
+{/if}
+{#if error}<p class="trouble" role="alert">{error}</p>{/if}
 
-{#each galleries as g (g.id)}
-  <article class="gallery" class:home={g.home}>
-    {#if editingId === g.id}
-      <form class="edit" onsubmit={(e) => { e.preventDefault(); save(g); }}>
-        <input bind:value={title} maxlength="120" aria-label="Title" />
-        <input bind:value={description} maxlength="1000" placeholder="Description" aria-label="Description" />
-        {@render slugField()}
-        {@render routeField()}
-        <div class="actions"><button class="btn primary" type="submit" disabled={busy || !title.trim() || !!slugIssue}>Save</button><button class="btn" type="button" onclick={() => (editingId = null)}>Cancel</button></div>
-      </form>
+{#each rows as { g, photos, when, places } (g.id)}
+  <article class="gallery" class:home={owner && g.home}>
+    {#if editing === g.id}
+      <div class="words">
+        <GalleryForm gallery={g} {tracks} {owner} asking={deleting === g.id} onSaved={() => { editing = null; onChange?.(); }} onCancel={() => { editing = null; deleting = null; }}>
+          {#if deleting === g.id}
+            <p class="sure" role="alert">Delete it?<span class="aside">The link stops working. Photos stay in your library.</span></p>
+            <button class="btn" type="button" onclick={() => (deleting = null)}>Keep it</button>
+            <button class="btn alarm" type="button" disabled={busy} onclick={() => remove(g)}>Delete</button>
+          {:else}<span class="spacer"></span><button class="btn quiet" type="button" onclick={() => (deleting = g.id)}><Icon name="trash" size={18} />Delete gallery</button>{/if}
+        </GalleryForm>
+      </div>
     {:else}
-      <div class="head">
-        <div>
-          <h3>{g.title} {#if g.home}<span class="badge">home · shown at /</span>{/if}</h3>
-          {#if g.description}<p class="muted desc">{g.description}</p>{/if}
-          <p class="muted small">{g.count} photo{g.count === 1 ? "" : "s"}{#if g.trackCount}{" · "}{g.trackCount} route{g.trackCount === 1 ? "" : "s"}{/if}{#if g.views}{" · "}<span class="views" title={exact(g.views)}><svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M1.8 12S5.9 5.4 12 5.4 22.2 12 22.2 12 18.1 18.6 12 18.6 1.8 12 1.8 12Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" /><circle cx="12" cy="12" r="3.1" fill="none" stroke="currentColor" stroke-width="1.8" /></svg>{short(g.views)}<span class="sr"> {g.views === 1 ? "view" : "views"}</span></span>{/if}</p>
-        </div>
+      <div class="words">
+        <div class="name"><h3>{g.title}</h3><button class="btn square quiet" onclick={() => { editing = g.id; deleting = null; }} aria-label={`Edit ${g.title}`} title="Edit"><Icon name="edit" /></button></div>
+        <p class="facts">{[when, places && say(places, "place"), say(g.count, "photo"), g.trackCount && say(g.trackCount, "route")].filter(Boolean).join(", ")}{#if g.views}<span class="views" title={exact(g.views)}><Icon name="eye" size={16} />{short(g.views)}<span class="sr"> {g.views === 1 ? "view" : "views"}</span></span>{/if}</p>
+        {#if g.description}<p class="about">{g.description}</p>{/if}
+        {#if owner && g.home}<p class="aside front">This is your front page, {location.host}</p>{/if}
+        <GalleryLink gallery={g}>
+          <button class="btn quiet show" onclick={() => onShow?.(g.id)}>Show photos</button>
+        </GalleryLink>
       </div>
-      <!-- The link IS the gallery: it is what somebody came here to make and
-           the only thing they will ever send anyone. It gets the emphasis,
-           and the host is dimmed so the name they chose is what reads. -->
-      <div class="link">
-        <code><span class="host">{location.host}/</span><span class="path">{galleryPath(g).slice(1)}</span></code>
-        <button class="btn small primary" onclick={() => copy(g)}>{copied === g.id ? "Copied ✓" : copyFailed === g.id ? "Copy failed" : "Copy link"}</button>
-        <a class="btn small" href={galleryUrl(g)} target="_blank" rel="noopener">Open ↗</a>
-      </div>
-      {#if tracks.length}
-        <div class="tracks">
-          <span class="muted small">Routes:</span>
-          {#each tracks as t (t.id)}
-            <button class="chip" class:on={(g.trackIds ?? []).includes(t.id)} aria-pressed={(g.trackIds ?? []).includes(t.id)} onclick={() => toggleTrack(g, t.id)}>{t.name ?? t.id}</button>
-          {/each}
-        </div>
-      {/if}
-      <div class="actions">
-        <button class="btn small" onclick={() => onShow?.(g.id)}>Show photos</button>
-        <button class="btn small" onclick={() => startEdit(g)}>Edit</button>
-        <button class="btn small" onclick={() => setHome(g)} disabled={busy}>{g.home ? "Unset home" : "Make home"}</button>
-        <span class="spacer"></span>
-        <button class="btn small danger quiet" onclick={() => remove(g)} disabled={busy}>Delete</button>
-      </div>
+    {/if}
+    {#if photos.length}
+      <!-- One from every part of the trip, not the first morning of it. -->
+      <button class="prints" onclick={() => onShow?.(g.id)} aria-label={`Show the photos in ${g.title}`}>
+        {#each contactSheet(photos) as row, i (i)}
+          <span class="line">{#each row.photos as m (m.id)}<img src={stillUrl(m.media, "thumb")} alt="" loading="lazy" decoding="async" style:--ar={shapeOf(m.media)} />{/each}{#if row.gap}<span style:flex="{row.gap} 1 0"></span>{/if}</span>
+        {/each}
+      </button>
+    {:else if editing !== g.id}
+      <p class="empty aside">Nothing in it yet. Choose photos and add them here.</p>
     {/if}
   </article>
 {/each}
 
 <style>
-  .intro { margin: 8px 2px 18px; }
-  .intro p { margin: 0 0 12px; }
-  .intro.blank { margin: 34px auto 18px; max-width: 30em; text-align: center; padding: 34px 20px 30px; border: 1.5px dashed var(--line); border-radius: 14px; background: var(--panel); }
-  .intro.blank .mark { color: var(--accent); opacity: 0.9; margin-bottom: 10px; }
-  .intro.blank h2 { margin: 0 0 6px; font-size: 19px; font-weight: 600; letter-spacing: -0.01em; }
-  .intro.blank p { margin: 0 auto 18px; max-width: 26em; }
-  .opt { display: flex; align-items: flex-start; gap: 8px; margin: 2px 0 0; color: var(--text); font-size: 13px; cursor: pointer; }
-  .opt input { width: 16px; height: 16px; accent-color: var(--accent); flex: 0 0 auto; margin-top: 1px; }
-  .opt .small { display: block; margin-top: 2px; }
-  .new, .edit { display: grid; gap: 8px; }
-  .slug { display: grid; gap: 4px; margin: 2px 0 0; }
-  .slug .row { display: flex; align-items: stretch; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); overflow: hidden; }
-  .slug .host { display: flex; align-items: center; padding: 0 2px 0 10px; color: var(--muted); font-size: 13px; white-space: nowrap; }
-  .slug input { border: 0; background: transparent; border-radius: 0; flex: 1; min-width: 0; }
-  .slug input[aria-invalid="true"] { color: var(--danger); }
-  .slug .err { color: var(--danger); }
-  .gallery { padding: 14px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line); margin-bottom: 12px; }
-  .gallery.home { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
-  h3 { margin: 0 0 4px; font-size: 16px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .desc { margin: 0 0 4px; }
-  .small { font-size: 13px; margin: 0; }
-  .link { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; }
-  code { font-size: 13px; padding: 7px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); overflow-wrap: anywhere; flex: 1 1 220px; min-width: 0; line-height: 1.35; }
-  code .host { color: var(--muted); }
-  code .path { color: var(--text); font-weight: 600; }
-  .tracks { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; }
-  .chip { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--muted); font-size: 13px; }
-  .chip.on { background: rgba(77, 212, 172, 0.16); border-color: var(--ok); color: #fff; }
-  .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .btn.small { padding: 7px 12px; font-size: 14px; text-decoration: none; }
-  .spacer { flex: 1 1 auto; }
-  /* The only irreversible thing on the card. When the row wraps on a phone it
-     was landing on a line of its own, full size, as the most prominent button
-     in a card whose point is a link you copy. */
-  .btn.danger.quiet { border-color: transparent; opacity: 0.75; margin-left: auto; }
-  .btn.danger.quiet:hover { border-color: color-mix(in srgb, var(--danger) 45%, transparent); opacity: 1; }
-  .badge { font-size: 11px; text-transform: none; letter-spacing: 0; }
-  .err { color: var(--danger); }
-  /* The same eye the viewer shows, so a creator recognises their own number.
-     Absent at zero rather than showing "0 views" on a gallery nobody has
-     opened yet -- that reads as a verdict. */
-  .views { display: inline-flex; align-items: center; gap: 4px; vertical-align: -2px; font-variant-numeric: tabular-nums; }
-  .views svg { opacity: 0.75; }
-  .sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .top { display: flex; justify-content: flex-end; padding: 18px 0; }
+  .new { padding: 34px 0 40px; max-width: 700px; }
+  .none { display: grid; justify-items: start; gap: 14px; max-width: 32em; padding: clamp(40px, 12vh, 120px) 0 40px; }
+  .none h2 { margin: 0; font-size: clamp(38px, 6vw, 56px); font-weight: 800; line-height: 1; letter-spacing: -0.01em; }
+  .none p { margin: 0 0 8px; font: italic 400 21px/1.4 var(--serif); }
+
+  .gallery { display: grid; gap: 20px; padding: 30px 0 34px; border-top: 1px solid var(--rule); }
+  .words { display: grid; align-content: start; gap: 6px; min-width: 0; }
+  .name { display: flex; align-items: flex-start; gap: 6px; }
+  .name .btn { margin: -3px 0 0; }
+  h3 { margin: 0; font-size: clamp(30px, 3.4vw, 40px); font-weight: 800; line-height: 1.04; letter-spacing: -0.005em; overflow-wrap: anywhere; text-wrap: balance; }
+  .facts { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; margin: 0; font-size: 17px; font-weight: 500; }
+  .views { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-2); font-variant-numeric: lining-nums tabular-nums; }
+  .about { margin: 4px 0 0; font: italic 400 19px/1.4 var(--serif); max-width: 34em; overflow-wrap: anywhere; }
+  .front { margin: 0; }
+  .words > :global(.link) { margin-top: 14px; }
+  .sure { flex: 1 1 14em; margin: 0; font-weight: 800; font-size: 17px; line-height: 1.25; }
+  .sure .aside { display: block; }
+  .spacer { flex: 1; }
+  .empty { margin: 0; }
+  /* On a phone the photographs are right there to be pressed. */
+  @media (max-width: 480px) { .show { display: none; } .sure { flex-basis: 100%; } }
+
+  .prints { order: -1; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 4px; min-width: 0; padding: 0; border: 0; background: none; }
+  .line { display: flex; gap: 4px; }
+  .prints img { display: block; flex: var(--ar) 1 0; min-width: 0; aspect-ratio: var(--ar); object-fit: cover; border-radius: 2px; background: var(--paper-2); }
+  .prints:hover img { filter: brightness(1.05) saturate(1.04); }
+  @media (min-width: 860px) {
+    .gallery { grid-template-columns: minmax(340px, 5fr) 6fr; gap: 48px; }
+    .prints { order: 0; }
+  }
 </style>

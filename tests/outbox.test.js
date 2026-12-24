@@ -121,6 +121,52 @@ describe("Outbox", () => {
     expect(metaToSend(item)).toEqual({ caption: "hi", tags: ["food"], galleries: ["g1"], lat: 1.28, lng: 103.84, t: "2026-03-14T08:40:12+08:00" });
   });
 
+  it("each photo shows up, and sets off, as soon as it has been read", async () => {
+    // Nothing used to appear until the last of the batch had been read, which
+    // for forty photos off a phone is many seconds of looking broken.
+    const { readExif } = await import("../admin/lib/exif.js");
+    let second; readExif.mockImplementationOnce(async () => ({})).mockImplementationOnce(() => new Promise((ok) => { second = () => ok({}); }));
+    const upload = vi.fn(async () => created());
+    const ob = make(upload); await ob.init();
+    const seen = []; ob.subscribe((s) => seen.push([s.items.length, s.reading]));
+    const all = ob.add([file("a.jpg"), file("b.jpg")]);
+    await vi.waitFor(() => expect(upload).toHaveBeenCalledTimes(1));   // the first is on its way...
+    expect(ob.reading).toBe(1);                                        // ...while the second is still being read
+    expect(seen).toContainEqual([0, 2]); expect(seen).toContainEqual([1, 1]);
+    second(); await all; await ob.idle();
+    expect(ob.reading).toBe(0); expect(upload).toHaveBeenCalledTimes(2);
+  });
+
+  it("no room on the device for one of them: it says so, and the rest still go", async () => {
+    const upload = vi.fn(async () => created());
+    const ob = make(upload); await ob.init();
+    // A function cannot be stored, which is how the store refuses it here.
+    const bad = { ...file("huge.mov"), thumb: () => {} };
+    await expect(ob.add([file("a.jpg"), bad, file("c.jpg")])).rejects.toThrow(/One of those could not be kept on this device/);
+    await ob.idle();
+    expect(upload.mock.calls.map(([it]) => it.name)).toEqual(["a.jpg", "c.jpg"]);
+    expect(ob.reading).toBe(0);
+  });
+
+  it("words written while a photo is on its way up are not lost with it", async () => {
+    // The request has already left with the older ones, and the queue forgets
+    // the photo the moment it lands.
+    let land; const upload = vi.fn(() => new Promise((ok) => { land = () => ok(created()); }));
+    const ob = make(upload); await ob.init();
+    const gone = []; ob.onUploaded = (_res, it, late) => gone.push([it.name, late, it.meta.caption]);
+    const [id] = await ob.add([file("a.jpg")]);
+    await vi.waitFor(() => expect(land).toBeTruthy());
+    await ob.updateMeta(id, { caption: "Kaya toast" });
+    land(); await ob.idle();
+    expect(gone).toEqual([["a.jpg", true, "Kaya toast"]]);
+    // ...and writing them down did not bring it back from the dead.
+    const again = make(vi.fn()); await again.init();
+    expect(again.items).toEqual([]);
+    // One nobody touched says so too: nothing needs sending twice.
+    land = null; await ob.add([file("b.jpg")]); await vi.waitFor(() => expect(land).toBeTruthy()); land(); await ob.idle();
+    expect(gone.at(-1)).toEqual(["b.jpg", false, ""]);
+  });
+
   it("schedules a wake-up for the earliest backoff", async () => {
     const spy = vi.spyOn(globalThis, "setTimeout");
     const ob = make(vi.fn().mockRejectedValue(netErr())); await ob.init();

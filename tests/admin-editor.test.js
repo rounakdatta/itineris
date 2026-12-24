@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/svelte";
+import { tick } from "svelte";
 
 vi.mock("../admin/lib/api.js", async (orig) => {
   const m = await orig();
@@ -7,6 +8,7 @@ vi.mock("../admin/lib/api.js", async (orig) => {
     patch: vi.fn(async (id, body) => ({ id, ...body, galleries: ["g1"], media: {}, tags: body.tags })),
     refreshGoogle: vi.fn(async (id) => ({ id, google: { placeId: "ChIJx", rating: 4.5, ratingCount: 762, type: "Museum", mapsUri: "https://maps.google.com/?cid=3" }, galleries: ["g1"] })),
     patchGallery: vi.fn(async () => ({})),
+    remove: vi.fn(async () => ({})),
   } };
 });
 import { api } from "../admin/lib/api.js";
@@ -14,27 +16,29 @@ import MomentEditor from "../admin/MomentEditor.svelte";
 
 const moment = { id: "m1", t: "2026-03-14T08:40:12+08:00", tz: "exif", lat: 1.28, lng: 103.84, place: "Chinatown", caption: "", tags: ["food"], galleries: ["g1"], media: { src: "media/x.webp", w: 1600, h: 1200 }, filename: "a.jpg" };
 const galleries = [{ id: "g1", title: "Home", home: true }, { id: "g2", title: "Friends", home: false }];
+const flush = () => new Promise((r) => setTimeout(r, 0));
 beforeEach(() => { vi.clearAllMocks(); });
 
 describe("MomentEditor", () => {
   it("a video shows a still, never the .mp4 an <img> cannot draw, and says it is one", () => {
     const video = { ...moment, media: { type: "video", src: "media/abc-1280.mp4", w: 720, h: 1280, poster: "media/abc-1600.webp", medium: "media/abc-960.webp", thumb: "media/abc-400.webp", duration: 12 }, caption: "Spice level 7" };
-    const { container } = render(MomentEditor, { moment: video, galleries });
-    const thumb = container.querySelector(".top img");
-    expect(thumb.getAttribute("src")).toBe("/media/abc-960.webp");
-    expect(container.querySelector(".shot .vid")).not.toBeNull();                       // marked as a video
-    // ...and the caption preview underneath shows the same still, not the file
-    expect(screen.getByTestId("caption-frame").querySelector("img.photo").getAttribute("src")).toBe("/media/abc-960.webp");
+    render(MomentEditor, { moment: video, galleries });
+    // One picture, the one the words go on. There used to be a thumbnail as
+    // well, which was the same photo again with nothing on it.
+    const frame = screen.getByTestId("caption-frame");
+    expect(document.querySelectorAll(".sheet img")).toHaveLength(1);
+    expect(frame.querySelector("img.photo").getAttribute("src")).toBe("/media/abc-960.webp");
+    expect(frame.querySelector(".vid")).not.toBeNull();                                 // marked as a video
   });
   it("a queued item with no poster yet shows a placeholder rather than a broken image", () => {
     const queued = { ...moment, media: { type: "video", src: "", w: 0, h: 0 } };
     const { container } = render(MomentEditor, { moment: queued, pending: true, galleries });
-    expect(container.querySelector(".top img")).toBeNull();
+    expect(container.querySelector(".sheet img")).toBeNull();
     // Drawn, not an emoji: a machine with no emoji font renders one as a
     // tofu box, and even where they do render they sit badly next to the SVGs
     // the rest of the app uses.
-    expect(container.querySelector(".shot.empty svg")).not.toBeNull();
-    expect(container.querySelector(".shot.empty").textContent.trim()).toBe("");
+    expect(container.querySelector(".frame .none svg")).not.toBeNull();
+    expect(container.querySelector(".frame .none").textContent.trim()).toBe("");
   });
   it("shows the photo's local time in a native picker with its offset", () => {
     render(MomentEditor, { moment, galleries });
@@ -72,22 +76,127 @@ describe("MomentEditor", () => {
     // with two alarms about its perfectly ordinary state.
     const { container } = render(MomentEditor, { moment: { ...moment, lat: null, lng: null, tz: "unknown" }, galleries });
     expect(container.querySelector(".badge.warn")).toBeNull();
-    expect(screen.getByText(/no GPS in this photo/)).toBeInTheDocument();
+    expect(screen.getByText(/No GPS in this photo, so it stays off the map until you place it/)).toBeInTheDocument();
     expect(screen.getByText(/the photo did not say/)).toBeInTheDocument();
     // ...and a photo that has both says neither.
     const clean = render(MomentEditor, { moment, galleries });
     expect(clean.container.querySelector(".says")).toBeNull();
   });
-  it("neighbour location buttons fill the coordinates", async () => {
-    render(MomentEditor, { moment: { ...moment, lat: null, lng: null }, galleries, neighbours: { prev: { id: "p", lat: 1.3, lng: 103.9, place: "Merlion" }, next: null } });
-    await fireEvent.click(screen.getByRole("button", { name: /use previous photo's/ }));
+  it("offers the places either side of it by name, and one press is enough", async () => {
+    const merlion = { id: "p", lat: 1.3, lng: 103.9, place: "Merlion" };
+    const { unmount } = render(MomentEditor, { moment: { ...moment, place: "", lat: null, lng: null }, galleries, neighbours: { prev: merlion, next: { id: "n", lat: 1.4, lng: 103.7, place: "" } } });
+    // "use previous photo's location" made somebody go and look which that was.
+    expect(screen.getByRole("button", { name: "Where the next one was" })).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Also at Merlion" }));
     expect(screen.getByPlaceholderText("1.2829").value).toBe("1.3");
     expect(screen.getByPlaceholderText("103.8443").value).toBe("103.9");
+    expect(screen.getByLabelText("Place")).toHaveValue("Merlion");
+    unmount();
+    // Both sides in the same spot is one answer, not two buttons for it.
+    render(MomentEditor, { moment: { ...moment, lat: null, lng: null }, galleries, neighbours: { prev: merlion, next: { ...merlion, id: "n" } } });
+    expect(screen.getAllByRole("button", { name: /Also at/ })).toHaveLength(1);
   });
-  it("Pick on map mounts the picker", async () => {
-    render(MomentEditor, { moment, galleries });
+  it("the map is one press away, and the button says what it is for", async () => {
+    const { unmount } = render(MomentEditor, { moment: { ...moment, lat: null, lng: null }, galleries });
+    expect(screen.queryByRole("application")).toBeNull();
     await fireEvent.click(screen.getByRole("button", { name: "Pick on map" }));
     expect(screen.getByRole("application")).toBeInTheDocument();
+    unmount();
+    render(MomentEditor, { moment, galleries });                                          // this one is on the map already
+    await fireEvent.click(screen.getByRole("button", { name: "Move it on the map" }));
+    expect(screen.getByRole("application")).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Hide the map" }));
+    expect(screen.queryByRole("application")).toBeNull();
+  });
+});
+
+describe("MomentEditor: a whole trip in one sitting", () => {
+  const steps = { prev: null, next: "m2", at: 1, of: 2 };
+  const write = (text) => fireEvent.input(screen.getByLabelText("Caption"), { target: { value: text } });
+  it("next keeps what was written and goes on to the next photo", async () => {
+    const onStep = vi.fn(), onSaved = vi.fn(), onClose = vi.fn();
+    render(MomentEditor, { moment, galleries, steps, onStep, onSaved, onClose });
+    expect(screen.getByText("1 of 2")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Previous photo" })).toBeDisabled();
+    await write("Kaya toast");
+    await fireEvent.click(screen.getByRole("button", { name: "Next photo" })); await flush();
+    expect(api.patch).toHaveBeenCalledWith("m1", expect.objectContaining({ captions: [expect.objectContaining({ text: "Kaya toast" })] }));
+    expect(onStep).toHaveBeenCalledWith("m2");
+    expect(onClose).not.toHaveBeenCalled();
+  });
+  it("...sends nothing when nothing was changed", async () => {
+    const onStep = vi.fn();
+    render(MomentEditor, { moment, galleries, steps, onStep });
+    await fireEvent.keyDown(window, { key: "ArrowRight" }); await flush();
+    expect(onStep).toHaveBeenCalledWith("m2");
+    expect(api.patch).not.toHaveBeenCalled();
+  });
+  it("...and stays put when it could not be kept", async () => {
+    api.patch.mockImplementationOnce(async () => { throw new Error("the server is not answering"); });
+    const onStep = vi.fn();
+    render(MomentEditor, { moment, galleries, steps, onStep });
+    await write("Kaya toast");
+    await fireEvent.click(screen.getByRole("button", { name: "Next photo" })); await flush();
+    expect(onStep).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent("the server is not answering");
+    expect(screen.getByLabelText("Caption")).toHaveValue("Kaya toast");
+  });
+  it("arrow keys belong to the words while somebody is writing them", async () => {
+    const onStep = vi.fn();
+    render(MomentEditor, { moment, galleries, steps, onStep });
+    await fireEvent.keyDown(screen.getByLabelText("Caption"), { key: "ArrowRight" });
+    expect(onStep).not.toHaveBeenCalled();
+  });
+  it("leaving with unsaved words asks, whichever way out was taken", async () => {
+    // Escape, the cross and a press outside all used to throw them away
+    // without a word.
+    const onClose = vi.fn();
+    const { component, container } = render(MomentEditor, { moment, galleries, onClose });
+    await write("Kaya toast");
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.getByRole("alert")).toHaveTextContent("Save what you changed?");
+    expect(onClose).not.toHaveBeenCalled();
+    await fireEvent.keyDown(window, { key: "Escape" });                                   // Escape undoes one layer: back to the photo
+    expect(screen.queryByRole("alert")).toBeNull();
+    await fireEvent.click(container.querySelector(".scrim"));
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    await fireEvent.keyDown(window, { key: "Escape" });
+    // An impatient double press on the cross is still only a question, and so
+    // is the phone's back gesture, which comes through here too.
+    await fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(component.leave()).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+    await tick();
+    await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(api.patch).not.toHaveBeenCalled();
+  });
+  it("nothing changed, nothing asked", async () => {
+    const onClose = vi.fn();
+    render(MomentEditor, { moment, galleries, onClose });
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+  it("delete asks on the photo itself, and says what is kept", async () => {
+    vi.stubGlobal("confirm", () => { throw new Error("window.confirm is not a design"); });
+    const onDeleted = vi.fn();
+    render(MomentEditor, { moment, galleries, onDeleted });
+    await fireEvent.click(screen.getByRole("button", { name: "Delete photo" }));
+    expect(screen.getByText("It leaves every gallery. The original file is kept.")).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Keep it" }));
+    expect(api.remove).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole("button", { name: "Delete photo" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Delete" })); await flush();
+    expect(api.remove).toHaveBeenCalledWith("m1"); expect(onDeleted).toHaveBeenCalledWith("m1");
+  });
+  it("links to the photo as everybody else sees it, once somebody can", () => {
+    const { unmount } = render(MomentEditor, { moment, galleries });
+    expect(screen.getByRole("link", { name: "See it live" })).toHaveAttribute("href", "http://localhost:3000/#m/m1");
+    unmount();
+    render(MomentEditor, { moment: { ...moment, galleries: [] }, galleries });
+    expect(screen.queryByRole("link", { name: "See it live" })).toBeNull();
+    expect(screen.getByText("Only you can see this photo.")).toBeInTheDocument();
   });
 });
 
@@ -111,11 +220,12 @@ describe("MomentEditor: Google Maps link", () => {
 });
 
 describe("MomentEditor: what Google says", () => {
-  it("shows the Google line when known, and ↻ asks the server to look again", async () => {
+  it("shows the Google line when known, and asks the server to look again in words", async () => {
     const onSaved = vi.fn();
     render(MomentEditor, { moment: { ...moment, google: { placeId: "ChIJa", rating: 4.2, ratingCount: 120, type: "Cafe", mapsUri: "https://maps.google.com/?cid=2" } }, galleries, onSaved, onClose: () => {} });
     expect(screen.getByText("4.2")).toBeInTheDocument(); expect(screen.getByText(/\(120\)/)).toBeInTheDocument(); expect(screen.getByText(/Cafe/)).toBeInTheDocument();
-    await fireEvent.click(screen.getByRole("button", { name: "↻" }));
+    // "↻" said nothing about what it would do, or to whom.
+    await fireEvent.click(screen.getByRole("button", { name: "Ask Google again" }));
     await new Promise((r) => setTimeout(r, 0));
     expect(api.refreshGoogle).toHaveBeenCalledWith("m1");
     expect(screen.getByText("4.5")).toBeInTheDocument(); expect(screen.getByText(/Museum/)).toBeInTheDocument();
@@ -139,7 +249,7 @@ describe("MomentEditor: pinned to a Google place", () => {
   it("picking one of your places pins the photo, and Save sends the Place ID", async () => {
     const known = [{ key: "g:ChIJyamo", name: "Yamo", lat: 37.7619, lng: -122.4194, placeId: "ChIJyamo", mapsUrl: "https://maps.google.com/?cid=77", google: { placeId: "ChIJyamo", rating: 4.5, name: "Yamo" }, count: 2 }];
     render(MomentEditor, { moment, galleries, known, onSaved: vi.fn(), onClose: () => {} });
-    await fireEvent.click(screen.getByRole("button", { name: "Pick on map" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Move it on the map" }));
     await fireEvent.click(screen.getByRole("button", { name: /Yamo/ }));
     expect(screen.getByText(/Pinned to a Google place/)).toBeInTheDocument();
     expect(screen.getByLabelText("Place")).toHaveValue("Yamo");
@@ -206,12 +316,17 @@ describe("MomentEditor: pinned to a Google place", () => {
     expect(screen.getByLabelText("Tilt")).toHaveValue("0");
     expect(screen.queryByRole("button", { name: "Straighten" })).toBeNull();
   });
-  it("no caption, no styler; a caption written from scratch starts plain, and Reset returns it there", async () => {
+  it("no caption, no controls for one; written from scratch it starts plain, and Reset returns it there", async () => {
     // A style with nothing written in it is not a caption, so it does not come back with the words.
     render(MomentEditor, { moment: { ...moment, caption: "", captionStyle: { font: "editorial" } }, galleries, onSaved: vi.fn(), onClose: () => {} });
-    expect(screen.queryByTestId("caption-frame")).toBeNull();
-    await fireEvent.input(screen.getByLabelText(/Caption/), { target: { value: "Now with words" } });
-    expect(screen.getByTestId("caption-frame")).toBeInTheDocument();
+    // The photo is there from the start, with a place on it for the words.
+    const frame = screen.getByTestId("caption-frame");
+    expect(frame.querySelector(".cap")).toBeNull(); expect(screen.queryByRole("group", { name: "Font" })).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Write on it" }));
+    expect(screen.getByLabelText("Caption")).toHaveFocus();
+    await fireEvent.input(screen.getByLabelText("Caption"), { target: { value: "Now with words" } });
+    expect(frame.querySelector(".cap")).toHaveTextContent("Now with words");
+    expect(screen.queryByRole("button", { name: "Write on it" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Reset" })).toBeNull();                    // nothing to reset yet
     expect(screen.getByRole("button", { name: "Clean" })).toHaveAttribute("aria-pressed", "true");
     await fireEvent.click(screen.getByRole("button", { name: "Elegant" }));

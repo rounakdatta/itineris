@@ -1,3 +1,5 @@
+import { dayLabel as sayDay } from "../../src/lib/itinerary.js";
+
 // Where the creator app lives. It was /admin behind tinyauth; it is /creator
 // and signs people in itself.
 export const BASE = "/creator";
@@ -57,14 +59,11 @@ export const api = {
 
 export const dayKey = (iso) => iso.slice(0, 10);
 export const clockOf = (iso) => iso.slice(11, 16);
-// A heading somebody reads, not the key it sorts by. "Sat 21 Sep", and the
-// year only when it is not this one -- a library of this year's photos should
-// not repeat 2026 down the whole page.
+// The day as the trip itself says it, with the year only when it is not this
+// one: a library of this year's photos should not repeat it down the page.
 export function dayLabel(key, now = new Date()) {
-  const d = new Date(`${key}T00:00:00Z`);
-  if (Number.isNaN(+d)) return key;
-  const thisYear = d.getUTCFullYear() === now.getUTCFullYear();
-  return d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", ...(thisYear ? {} : { year: "numeric" }), timeZone: "UTC" });
+  if (Number.isNaN(+new Date(`${key}T00:00:00Z`))) return key;
+  return `${sayDay(key)}${key.slice(0, 4) === String(now.getFullYear()) ? "" : ` ${key.slice(0, 4)}`}`;
 }
 export const mediaUrl = (rel) => `/${rel}`;
 // A still for any moment. A video's `src` is the .mp4 itself, which an <img>
@@ -90,8 +89,3 @@ export function splitIso(t) {
 }
 export const joinIso = ({ local, seconds = ":00", offset }) => `${local}${seconds}${offset}`;
 export const OFFSETS = ["-10:00", "-08:00", "-07:00", "-06:00", "-05:00", "-04:00", "-03:00", "+00:00", "+01:00", "+02:00", "+03:00", "+04:00", "+05:00", "+05:30", "+07:00", "+08:00", "+09:00", "+10:00", "+11:00", "+12:00"];
-
-export async function copyText(text) {
-  try { await navigator.clipboard.writeText(text); return true; }
-  catch { return false; }
-}

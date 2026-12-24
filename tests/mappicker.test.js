@@ -71,10 +71,25 @@ describe("MapPicker", () => {
   it("your places are one tap away, and put every photo on the same pin", async () => {
     const onPick = vi.fn(), onChange = vi.fn();
     render(MapPicker, { lat: null, lng: null, known: [{ key: "g:ChIJyamo", name: "Yamo", lat: 37.7619, lng: -122.4194, placeId: "ChIJyamo", mapsUrl: "https://maps.google.com/?cid=77", google: { placeId: "ChIJyamo", rating: 4.5 }, count: 3 }], onChange, onPick });
-    expect(screen.getByText("Your places")).toBeInTheDocument();
+    // They look like what they are; the heading is for people who cannot see that.
+    expect(screen.getByRole("group", { name: "Your places" })).toBeInTheDocument();
     await fireEvent.click(screen.getByRole("button", { name: /Yamo/ }));
     expect(onPick).toHaveBeenCalledWith(expect.objectContaining({ placeId: "ChIJyamo", name: "Yamo" }));
     expect(onChange).toHaveBeenCalledWith(37.7619, -122.4194);
+  });
+  it("a few letters find somewhere you have been, without asking anybody", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch");
+    const place = (name) => ({ key: name, name, lat: 1, lng: 2, placeId: null, mapsUrl: null, google: null, count: 1 });
+    render(MapPicker, { lat: null, lng: null, known: ["Yamo", "Tartine Manufactory", "Dolores Park"].map(place), onChange: vi.fn() });
+    expect(screen.queryByRole("button", { name: "Search" })).toBeNull();     // nothing to search for yet
+    await fireEvent.input(screen.getByLabelText("Search a place"), { target: { value: "tart" } });
+    expect([...document.querySelectorAll(".known button")].map((b) => b.textContent.trim())).toEqual(["Tartine Manufactory"]);
+    expect(screen.getByRole("button", { name: "Search" })).toBeInTheDocument();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("the photo itself is what stands on the map, as it will for everybody", async () => {
+    render(MapPicker, { lat: 1.28, lng: 103.84, shot: "/media/a.webp", onChange: vi.fn() }); await flush(); await tick();
+    expect(document.querySelector(".picker .gpin img").getAttribute("src")).toBe("/media/a.webp");
   });
   it("a spot chosen by hand unpins", async () => {
     const onPick = vi.fn();

@@ -64,14 +64,15 @@ export class Outbox {
     this.blocked = false;     // 401/403: waiting for a sign-in
     this.flushing = false;
     this.ready = false;
+    this.reading = 0;         // picked, and still being read off the device
     this.timer = null;
     this.current = null;
     this.listeners = new Set();
-    this.onUploaded = null;   // (result, item) => void
+    this.onUploaded = null;   // (result, item, late) => void; `late`: edited while it was on its way up
   }
 
   subscribe(fn) { this.listeners.add(fn); fn(this.snapshot()); return () => this.listeners.delete(fn); }
-  snapshot() { return { items: this.items.slice(), blocked: this.blocked, flushing: this.flushing, online: this.isOnline(), ready: this.ready }; }
+  snapshot() { return { items: this.items.slice(), blocked: this.blocked, flushing: this.flushing, online: this.isOnline(), ready: this.ready, reading: this.reading }; }
   emit() { const s = this.snapshot(); for (const fn of this.listeners) fn(s); }
 
   async init() {
@@ -92,27 +93,39 @@ export class Outbox {
 
   // `location` ({ lat, lng, name?, mapsUrl? }) places every photo of the batch
   // up front -- a shared Google Maps place, typically -- and wins over EXIF.
+  //
+  // Each photo shows up, and starts on its way, as soon as it has been read:
+  // forty from a phone take many seconds, and saying nothing until the last
+  // one was ready looked exactly like nothing having happened.
   async add(files, { galleries = [], location = null } = {}) {
     const ids = [];
     const placed = location && Number.isFinite(location.lat) && Number.isFinite(location.lng) ? location : null;
-    for (const file of files) {
-      const id = crypto.randomUUID();
-      const [exif, thumb] = await Promise.all([readExif(file).catch(() => ({})), makeThumb(file).catch(() => null)]);
-      const item = {
-        id, createdAt: this.now(), name: file.name, type: file.type, size: file.size, file, thumb, exif,
-        meta: {
-          caption: "", place: placed?.name ?? "", tags: [], galleries: JSON.parse(JSON.stringify([...galleries])),
-          lat: placed ? placed.lat : exif.lat ?? null, lng: placed ? placed.lng : exif.lng ?? null, mapsUrl: placed?.mapsUrl ?? null, placeId: placed?.placeId ?? null,
-          t: null, locEdited: !!placed, timeEdited: false,
-        },
-        state: "waiting", attempts: 0, nextAt: 0, error: null, progress: 0,
-      };
-      await put(item);
-      this.items.push(item);
-      ids.push(id);
-    }
+    const list = [...files];
+    let lost = 0;
+    this.reading += list.length;
     this.emit();
-    this.flush();
+    for (const file of list) {
+      const id = crypto.randomUUID();
+      try {
+        const [exif, thumb] = await Promise.all([readExif(file).catch(() => ({})), makeThumb(file).catch(() => null)]);
+        const item = {
+          id, createdAt: this.now(), name: file.name, type: file.type, size: file.size, file, thumb, exif,
+          meta: {
+            caption: "", place: placed?.name ?? "", tags: [], galleries: JSON.parse(JSON.stringify([...galleries])),
+            lat: placed ? placed.lat : exif.lat ?? null, lng: placed ? placed.lng : exif.lng ?? null, mapsUrl: placed?.mapsUrl ?? null, placeId: placed?.placeId ?? null,
+            t: null, locEdited: !!placed, timeEdited: false,
+          },
+          state: "waiting", attempts: 0, nextAt: 0, error: null, progress: 0,
+        };
+        await put(item);
+        this.items.push(item);
+        ids.push(id);
+      } catch { lost += 1; }   // no room on the device: the rest still get their turn
+      this.reading -= 1;
+      this.emit();
+      this.flush();
+    }
+    if (lost) throw new Error(`${lost === 1 ? "One of those" : `${lost} of those`} could not be kept on this device. It may be out of room.`);
     return ids;
   }
 
@@ -163,12 +176,17 @@ export class Outbox {
         if (!this.isOnline()) break;
         it.state = "uploading"; it.progress = 0; it.error = null;
         this.emit();
+        // What goes up is what it says now. Somebody may place it, or name it,
+        // while it is on its way, and those words are not in the request.
+        const sent = JSON.stringify(metaToSend(it));
         try {
           const res = await this.upload(it, (p) => { it.progress = p; this.emit(); });
           if (res?.created?.length || res?.duplicates?.length) {
-            await del(it.id);
+            // Out of the list first: an edit landing between the two would write
+            // it back to the device after it had been deleted from it.
             this.items = this.items.filter((x) => x.id !== it.id);
-            this.onUploaded?.(res, it);
+            await del(it.id);
+            this.onUploaded?.(res, it, JSON.stringify(metaToSend(it)) !== sent);
           } else {
             // The server looked at the file and said no (422 & co.). Retrying
             // the same bytes will not help; the user decides.

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/svelte";
 import { tick } from "svelte";
 import TripHead from "../src/components/TripHead.svelte";
@@ -9,7 +9,8 @@ import { markSeen, resetSeen } from "../src/lib/seen.svelte.js";
 import { walkKey } from "../server/route.js";
 import { moments, tracks } from "./fixtures.js";
 
-const pop = () => new Promise((r) => { window.addEventListener("popstate", () => r(), { once: true }); setTimeout(r, 300); });
+// Going back takes a browser a moment, and a busy one a longer moment.
+const back = () => vi.waitFor(() => { if (history.state?.itinerisList) throw new Error("still on the sheet's own history entry"); }, 5000).then(tick);
 beforeEach(() => {
   resetSeen(); history.replaceState(null, "", "/g/abc");
   Object.assign(trip, { moments: structuredClone(moments), tracks: structuredClone(tracks), status: "ready", galleryId: "g1", title: "Singapore, slowly", description: "Two days of eating.", facets: [], focusId: null, storyIndex: -1, view: "map", route: false, walks: {}, handoff: false, nearKey: null, finished: false });
@@ -94,8 +95,8 @@ describe("the sheet on a phone", () => {
       () => fireEvent.click(container.querySelector(".shade")),
     ]) {
       await open(); expect(sheet()).not.toBeNull(); expect(document.activeElement).toBe(sheet());
-      const gone = pop(); await leave(); await gone; await tick();
-      expect(sheet()).toBeNull(); expect(history.state?.itinerisList).toBeUndefined();
+      await leave(); await back();
+      expect(sheet()).toBeNull();
     }
   });
   it("Escape with a photo open over it closes the photo, not the sheet as well", async () => {
@@ -106,7 +107,7 @@ describe("the sheet on a phone", () => {
   });
   it("pressing a stop puts the sheet away, because the map is what it asked for", async () => {
     render(Dock); await open();
-    const gone = pop(); await fireEvent.click(screen.getByRole("button", { name: "Merlion" })); await gone; await tick();
+    await fireEvent.click(screen.getByRole("button", { name: "Merlion" })); await back();
     expect(sheet()).toBeNull(); expect(trip.focusId).toBe("c");
   });
 });
