@@ -86,8 +86,16 @@ a { color: inherit; }
 /* It leans the way it points. */
 @media (hover: hover) { .sign:hover { transform: translateX(3px); background: var(--way-2); } }
 .sign:active { background: var(--way-2); }
-/* The point is a clip, and a clip eats an outline: the ring goes inside. */
-.sign:focus-visible { outline: 2.5px solid var(--on-way); outline-offset: -6px; }
+/* The point is a clip, and a clip eats an outline: the ring goes inside, and is
+   the sign's own shape rather than a box run through by the point. */
+.sign { position: relative; }
+.sign:focus-visible { outline: none; }
+.sign:focus-visible::after {
+  content: ""; position: absolute; inset: 4px; background: currentColor; pointer-events: none;
+  --in: calc(100% - var(--point)); clip-path: polygon(evenodd,
+    0 0, var(--in) 0, 100% 50%, var(--in) 100%, 0 100%, 0 0,
+    2.5px 2.5px, calc(var(--in) - 1.4px) 2.5px, calc(100% - 2.9px) 50%, calc(var(--in) - 1.4px) calc(100% - 2.5px), 2.5px calc(100% - 2.5px), 2.5px 2.5px);
+}
 .sign:disabled { opacity: 0.45; cursor: default; transform: none; }
 
 /* Every other button: a rule round some words. */

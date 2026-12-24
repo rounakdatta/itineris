@@ -32,7 +32,15 @@ function makePin(group, open) {
     if (rating) { const b = el("b", "", { textContent: rating }); b.append(el("i", "", { textContent: "★" })); label.append(b); }
     root.append(label);
   }
-  const go = (e) => { e.stopPropagation(); open(group.first.id); };
+  // A map dragged by one of its photos ends in a click on that photo. Nobody
+  // pressed it. (A click with no `detail` is a keyboard's, and comes from 0,0.)
+  let from = null;
+  root.addEventListener("pointerdown", (e) => { from = [e.clientX, e.clientY]; });
+  const go = (e) => {
+    e.stopPropagation();
+    if (e.detail && from && Math.hypot(e.clientX - from[0], e.clientY - from[1]) > 6) return;
+    open(group.first.id);
+  };
   ring.addEventListener("click", go); label?.addEventListener("click", go);
   return { el: root, ring, label, n, group, sig: sigOf(group) };
 }
@@ -41,11 +49,12 @@ const sigOf = (group) => group.moments.map((m) => m.id).join(",");
 const AIR = 3;           // px of clear map between two labels
 const GRAZED = 0.03;     // how much of a name may be behind somebody else's photo: a corner, never its first letter
 const SIDES = ["below", "right", "left", "above"];
-const R = 23;            // the ring's radius, matching pins.css
+const radius = (it) => (it.rank > 1 ? 28 : 23);     // of the ring, chosen or not, matching pins.css
 
-const rectAt = (side, c, w, h) => {
-  const x = side === "right" ? c.x + R + 5 : side === "left" ? c.x - R - 5 - w : c.x - w / 2;
-  const y = side === "below" ? c.y + R + 3 : side === "above" ? c.y - R - 3 - h : c.y - h / 2;
+const rectAt = (side, { at: c, w, h, ...it }) => {
+  const r = radius(it);
+  const x = side === "right" ? c.x + r + 5 : side === "left" ? c.x - r - 5 - w : c.x - w / 2;
+  const y = side === "below" ? c.y + r + 3 : side === "above" ? c.y - r - 3 - h : c.y - h / 2;
   return { left: x, top: y, right: x + w, bottom: y + h, w, h };
 };
 const touches = (a, b) => a.left < b.right + AIR && a.right > b.left - AIR && a.top < b.bottom + AIR && a.bottom > b.top - AIR;
@@ -63,21 +72,50 @@ const share = (a, b) => {
 // the chosen place picks its spot first, then the most-photographed one, then
 // the one nearest the middle, then the key, so the answer is the same on every
 // redraw and never flickers between two equally good ones.
-export function placeLabels(items, view) {
+//
+// The chosen place (rank 2) is named whatever it costs, on the side where it
+// costs least. That has to be decided here: a stylesheet that showed its name
+// regardless put it on top of others that had been laid out without it.
+//
+// `numbers` are the stops' own, already placed: "Little India" stood clear of
+// the photo beside it and still lost its L to that photo's "10".
+export function placeLabels(items, view, numbers = []) {
   const mid = { x: (view.left + view.right) / 2, y: (view.top + view.bottom) / 2 };
-  const rings = items.filter((i) => i.ring).map((i) => ({ key: i.key, left: i.at.x - R, right: i.at.x + R, top: i.at.y - R, bottom: i.at.y + R }));
+  const rings = items.filter((i) => i.ring).map((i) => { const r = radius(i); return { key: i.key, left: i.at.x - r, right: i.at.x + r, top: i.at.y - r, bottom: i.at.y + r }; }).concat(numbers);
   const order = [...items].sort((a, b) => b.rank - a.rank || b.weight - a.weight
     || Math.hypot(a.at.x - mid.x, a.at.y - mid.y) - Math.hypot(b.at.x - mid.x, b.at.y - mid.y) || (a.key < b.key ? -1 : 1));
   const kept = [], sides = new Map();
   for (const it of order) {
-    const tries = it.ring ? SIDES.map((s) => [s, rectAt(s, it.at, it.w, it.h)])
+    const tries = it.ring ? SIDES.map((s) => [s, rectAt(s, it)])
       : [["below", { left: it.at.x - it.w / 2, right: it.at.x + it.w / 2, top: it.at.y - it.h / 2, bottom: it.at.y + it.h / 2, w: it.w, h: it.h }]];
-    const fits = tries.find(([, r]) => r.left >= view.left && r.right <= view.right && r.top >= view.top && r.bottom <= view.bottom
-      && !kept.some((k) => touches(r, k)) && !rings.some((g) => g.key !== it.key && share(r, g) >= GRAZED));
+    const inside = (r) => r.left >= view.left && r.right <= view.right && r.top >= view.top && r.bottom <= view.bottom;
+    const cost = (r) => (inside(r) ? 0 : 4) + kept.reduce((n, k) => n + 2 * share(r, k), 0) + rings.reduce((n, g) => n + (g.key === it.key ? 0 : share(r, g)), 0);
+    const fits = tries.find(([, r]) => inside(r) && !kept.some((k) => touches(r, k)) && !rings.some((g) => g.key !== it.key && share(r, g) >= GRAZED))
+      ?? (it.rank > 1 ? tries.reduce((a, b) => (cost(b[1]) < cost(a[1]) ? b : a)) : null);
     sides.set(it.key, fits?.[0] ?? null);
     if (fits) kept.push(fits[1]);
   }
   return sides;
+}
+
+// Which corner of its photo a stop's number stands on: the right one, or the
+// left where a photo lying on top would cut through it there, or neither. Half
+// an "8" is not a number, and a sliver of amber behind somebody else's "1" is
+// not even that. Pure, like the names; `top` says who lies on whom.
+const CUT = 0.05;        // of a number that may be covered: the tip of a corner
+const GRID = Array.from({ length: 25 }, (_, i) => [((i % 5) + 0.5) / 5, (Math.floor(i / 5) + 0.5) / 5]);
+export function placeNumbers(items) {
+  const placed = [], spots = new Map();
+  for (const it of [...items].sort((a, b) => b.top - a.top)) {
+    const { x, y } = it.at, r = radius(it), k = r / 23, w = it.w * k, h = it.h * k;
+    const box = (side, left) => ({ key: it.key, side, left, right: left + w, top: y - 28 * k, bottom: y - 28 * k + h });
+    const near = placed.filter((p) => Math.abs(p.x - x) < 100 && Math.abs(p.y - y) < 100);
+    const hidden = (px, py) => near.some(({ x, y, r, spot }) => Math.hypot(px - x, py - y) < r + 1.5 || (spot && px > spot.left && px < spot.right && py > spot.top && py < spot.bottom));
+    const cut = (b) => GRID.filter(([i, j]) => hidden(b.left + i * w, b.top + j * h)).length / GRID.length;
+    const spot = [box("right", x + 29 * k - w), box("left", x - 29 * k)].find((b) => cut(b) <= CUT) ?? null;
+    spots.set(it.key, spot); placed.push({ x, y, r, spot });
+  }
+  return spots;
 }
 
 export function pinLayer({ container, mount, open }) {
@@ -126,9 +164,9 @@ export function pinLayer({ container, mount, open }) {
     let moved = false;
     for (const [key, p] of pins) {
       const on = key === focusKey, near = key === nearKey;
-      moved ||= p.chosen !== (on || near); p.chosen = on || near;
+      moved ||= p.chosen !== (on || near); p.chosen = on || near; p.top = on ? 1000 : near ? 900 : 0;
       p.el.classList.toggle("on", on); p.el.classList.toggle("near", near);
-      p.handle?.raise(on ? 1000 : near ? 900 : p.z);
+      p.handle?.raise(p.top || p.z);
     }
     if (moved) settle();
   }
@@ -142,19 +180,22 @@ export function pinLayer({ container, mount, open }) {
   function letter() {
     if (gone || !container?.isConnected) return true;
     const view = container.getBoundingClientRect();
-    const live = [];
+    const live = [], numbered = [];
     for (const [key, p] of pins) {
-      if (!p.label?.isConnected) continue;
-      const r = p.ring.getBoundingClientRect();
-      live.push({ key, node: p.label, ring: true, rank: p.chosen ? 2 : 1, weight: p.group.moments.length, at: { x: r.left + r.width / 2, y: r.top + r.height / 2 }, w: p.label.offsetWidth, h: p.label.offsetHeight });
+      if (!p.el.isConnected) continue;
+      const r = p.ring.getBoundingClientRect(), it = { key, rank: p.chosen ? 2 : 1, at: { x: r.left + r.width / 2, y: r.top + r.height / 2 } };
+      if (p.label) live.push({ ...it, node: p.label, ring: true, weight: p.group.moments.length, w: p.label.offsetWidth, h: p.label.offsetHeight });
+      if (p.n.textContent) numbered.push({ ...it, node: p.n, top: p.top || p.z, w: p.n.offsetWidth, h: p.n.offsetHeight });
     }
     for (const [id, t] of tags) {
       if (!t.el.isConnected) continue;
       const r = t.el.getBoundingClientRect();
       live.push({ key: `leg:${id}`, node: t.el, ring: false, rank: 0, weight: 0, at: { x: r.left + r.width / 2, y: r.top + r.height / 2 }, w: t.el.offsetWidth, h: t.el.offsetHeight });
     }
+    const legible = numbered.filter((n) => n.w > 0), spots = placeNumbers(legible);
+    for (const n of legible) n.node.dataset.side = spots.get(n.key)?.side ?? "none";
     const sized = live.filter((l) => l.w > 0 && l.h > 0);
-    const sides = placeLabels(sized, view);
+    const sides = placeLabels(sized, view, [...spots.values()].filter(Boolean));
     for (const l of sized) {
       const side = sides.get(l.key);
       l.node.classList.toggle("crowded", !side);
@@ -162,8 +203,10 @@ export function pinLayer({ container, mount, open }) {
     }
     // Readable from outside, so "it decided nothing overlaps" can never again
     // be confused with "it never measured anything".
-    container.dataset.labels = `${[...sides.values()].filter(Boolean).length}/${live.length}`;
-    return sized.length > 0 || live.length === 0;
+    const said = (m) => [...m.values()].filter(Boolean).length;
+    container.dataset.labels = `${said(sides)}/${live.length}`;
+    container.dataset.numbers = `${said(spots)}/${numbered.length}`;
+    return (sized.length > 0 || !live.length) && (legible.length > 0 || !numbered.length);
   }
   function settle(tries = 8) {
     cancelAnimationFrame(raf); clearTimeout(timer);

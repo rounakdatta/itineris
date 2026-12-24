@@ -91,8 +91,10 @@ describe("Story", () => {
     trip.openStory("a"); await tick();
     expect(screen.getByRole("dialog").querySelector("img.backdrop")).toBeNull();
   });
-  // Each fixture photo is its own place, so every step here is a "Next stop"
+  // Each fixture photo is its own place, so every step ON here is a "Next stop"
   // handoff; the touch after it skips the handoff, the one after that navigates.
+  // A step BACK is just the photo: it used to be announced as the next stop too,
+  // and whoever wanted another look waited two seconds for it.
   const skip = async (d) => { await fireEvent.pointerDown(d, { clientX: 200, clientY: 300, pointerId: 9 }); await tick(); await new Promise((r) => setTimeout(r, 450)); await tick(); };
   it("tap right = next, tap left = previous", async () => {
     trip.openStory("a"); render(Story);
@@ -102,6 +104,7 @@ describe("Story", () => {
     await skip(d);
     await gesture(d, [30, 400], [30, 400], 1);
     expect(trip.storyMoment.id).toBe("a");
+    expect(d).not.toHaveClass("handoff"); expect(trip.handoff).toBe(false); expect(document.querySelector(".handoff-veil")).toBeNull();
   });
   it("swipe left = next, swipe right = previous, swipe down = close", async () => {
     trip.openStory("a"); render(Story);
@@ -111,7 +114,6 @@ describe("Story", () => {
     await skip(d);
     await gesture(d, [100, 400], [290, 395]);
     expect(trip.storyMoment.id).toBe("a");
-    await skip(d);
     await gesture(d, [200, 300], [205, 520]);
     expect(trip.storyOpen).toBe(false);
   });

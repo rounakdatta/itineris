@@ -233,6 +233,16 @@ describe.each(Object.entries(ENGINES))("the map, drawn by %s", (engine, on) => {
   });
 });
 
+it("closed before its map arrived, it does not trip over what the map says afterwards", async () => {
+  // A trip nobody gave a place starts one and turns into the photo wall.
+  let say, land; const destroy = vi.fn();
+  const { unmount } = render(TripMap, { props: { make: (hooks) => { say = hooks; return new Promise((done) => { land = () => done({ destroy }); }); } } });
+  unmount();
+  expect(() => { say.onBusy(); say.onIdle(); }).not.toThrow();
+  land(); await settle();
+  expect(destroy).toHaveBeenCalledTimes(1);
+});
+
 describe("Google's own terms", () => {
   const go = async (config = ENGINES.google.config, onFail = vi.fn()) => { const r = render(TripMap, { props: { engine: "google", config, onFail } }); await settle(); return { ...r, onFail }; };
   it("our colours go on as inline styles, which a cloud map id would refuse", async () => {

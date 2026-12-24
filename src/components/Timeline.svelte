@@ -41,10 +41,7 @@
 </div>
 
 <style>
-  /* `safe` centring: a few photos sit in the middle of a wide screen instead of
-     hugging the far left, but a strip wider than the screen still starts at the
-     left edge with nothing scrolled out of reach. */
-  .strip { display: flex; justify-content: safe center; gap: 3px; padding: 5px 16px 0; overflow-x: auto; scrollbar-width: none; scroll-padding: 0 16px; overscroll-behavior-x: contain; }
+  .strip { display: flex; gap: 3px; padding: 5px 16px 0; overflow-x: auto; scrollbar-width: none; scroll-padding: 0 16px; overscroll-behavior-x: contain; }
   .strip::-webkit-scrollbar { display: none; }
   .tick { flex: 0 0 auto; position: relative; width: var(--tick-w); height: var(--tick-h); padding: 0; border: 0; background: var(--paper-2); }
   .tick.first { margin-left: 11px; }

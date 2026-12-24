@@ -25,6 +25,9 @@
   let steering = false;
 
   onMount(() => {
+    // Kept by name: a trip that turns out to have no places gives way to the
+    // photo wall while its map is still on the way, and `container` with it.
+    const box = container;
     let gone = false, failed = false;
     const fail = (e) => { if (failed || gone) return; failed = true; onFail?.(e); };
     const scheme = watchNight((night) => engine?.setNight(night));
@@ -33,8 +36,8 @@
       // Bare map: whatever was chosen is put down again.
       onBare: () => { trip.focusId = null; },
       // Test hook: nothing pending. Screenshots wait for it.
-      onIdle: () => { container.dataset.idle = "1"; pins?.settle(); },
-      onBusy: () => { container.dataset.idle = "0"; },
+      onIdle: () => { box.dataset.idle = "1"; pins?.settle(); },
+      onBusy: () => { box.dataset.idle = "0"; },
     }).then((e) => {
       if (gone) { e.destroy(); return; }
       engine = e;
@@ -203,7 +206,9 @@
 <div class="map" data-engine={name === "google" ? "google" : null} bind:this={container}></div>
 
 <style>
-  .map { position: absolute; inset: 0; background: var(--paper-2); }
+  /* A layer of its own: the pins stack among themselves up to 3000, and on the
+     map that does not fence them in they lay on the photo and on the list. */
+  .map { position: absolute; inset: 0; isolation: isolate; background: var(--paper-2); }
   /* Whose map it is, in small print along the foot, as Google does its own. */
   .map :global(.maplibregl-ctrl-bottom-right .maplibregl-ctrl) { margin: 0; }
   .map :global(.maplibregl-ctrl-attrib) { padding: 1px 6px; background: color-mix(in srgb, var(--paper) 72%, transparent); color: var(--ink-2); font: 500 11px/1.5 system-ui, sans-serif; }

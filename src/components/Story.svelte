@@ -173,20 +173,24 @@
     handoff = false; trip.handoff = false;
     expanding = true; clearTimeout(expandTimer); expandTimer = setTimeout(() => (expanding = false), EXPAND_MS);
   }
-  // Every step goes through here: a step that lands in another place is a handoff.
+  // Every step goes through here: a step on into another place is a handoff.
+  // A step back is somebody who wants to see that photo again. It used to be
+  // announced as the "Next stop", and made them wait two seconds for it.
   function go(delta) {
     const before = trip.storyPlace;
     if (!trip.step(delta)) return false;
     // The story has already moved on: the print is the first photo of the place
     // we are walking to.
-    if (trip.storyPlace !== before) startHandoff();
+    if (delta > 0 && trip.storyPlace !== before) startHandoff();
     return true;
   }
   // Closed half way through one: nothing is left growing back, or the first tap
   // on the next story opened would be swallowed as if it were.
   $effect(() => { if (!trip.storyOpen) { endHandoff(); clearTimeout(expandTimer); expanding = false; } });
   // Seen = shown, like a story: the ring on the map goes quiet for this photo.
-  $effect(() => { if (trip.storyOpen && current) { markSeen(current.id); views.seen(current.id); } });
+  // Not while "Next stop" is still walking there: it is the place ahead then,
+  // and somebody who closes the story on the way has not seen it.
+  $effect(() => { if (trip.storyOpen && current && !handoff) { markSeen(current.id); views.seen(current.id); } });
 
   // Advance timer. Restarts whenever the index changes; `paused`/`axis` are
   // read inside rAF (outside the tracking pass) so they gate without restarting.
@@ -488,7 +492,9 @@
     background: #07090c; color: #fff;
     overscroll-behavior: contain; touch-action: none;
     user-select: none; -webkit-user-select: none;
-    overflow: hidden; outline: none;
+    /* Clipped, not hidden: a hidden overflow can still be scrolled by whatever
+       brings a control into view, and it slid the whole photo sideways. */
+    overflow: hidden; overflow: clip; outline: none;
     /* "Next stop": where the print lies, from the top edge down. The rest of
        the map belongs to the walk. */
     transform-origin: 50% 0; --ho-s: 0.29;

@@ -83,7 +83,7 @@
   const covered = $derived(trip.storyOpen && !trip.handoff);
   const note = $derived(
     !online ? "Offline" : trip.fromCache ? "Saved copy"
-      : here.status === "denied" ? "Location is blocked for this site"
+      : here.status === "denied" ? "Location is blocked"
       : here.status === "error" ? "Couldn't find you"
       : here.status === "unavailable" ? "No location on this device" : "");
 </script>

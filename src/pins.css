@@ -1,6 +1,7 @@
 /* The pins and the lettering, outside any component because the map engines own
    where they stand. An element is a point: everything hangs off its centre. */
-.gpin { width: 0; height: 0; }
+.gpin { --r: 23px; width: 0; height: 0; }
+.gpin.on, .gpin.near { --r: 28px; }
 .gpin .ring {
   position: absolute; left: -23px; top: -23px; width: 46px; height: 46px; padding: 3px; border: 0; border-radius: 50%; cursor: pointer;
   background: linear-gradient(200deg, #ffc65c, var(--way) 40%, #d97523);
@@ -18,6 +19,8 @@
   font: 800 14px/19px var(--sans); font-variant-numeric: lining-nums tabular-nums; text-align: center;
 }
 .gpin .ring .n:not(.on) { display: none; }
+.gpin .ring .n[data-side="left"] { right: auto; left: -6px; }
+.gpin .ring .n[data-side="none"] { visibility: hidden; }
 
 /* Lettered straight onto the map, with a halo of paper, as maps do it. These
    names are the pins' own: the creator's page wears this file too, and its
@@ -31,11 +34,11 @@
   font: 800 15.5px/20px var(--sans); font-variant-numeric: lining-nums; letter-spacing: 0.002em;
   transition: opacity 160ms;
 }
-.gpin .label, .gpin .label[data-side="below"] { left: 0; top: 26px; transform: translateX(-50%); }
-.gpin .label[data-side="above"] { left: 0; top: auto; bottom: 26px; transform: translateX(-50%); }
-.gpin .label[data-side="right"] { left: 28px; top: 0; transform: translateY(-50%); }
-.gpin .label[data-side="left"] { left: auto; right: 28px; top: 0; transform: translateY(-50%); }
-.gpin .label .nm { max-width: 156px; overflow: hidden; text-overflow: ellipsis; padding: 0 2px; margin: 0 -2px; }
+.gpin .label, .gpin .label[data-side="below"] { left: 0; top: calc(var(--r) + 3px); transform: translateX(-50%); }
+.gpin .label[data-side="above"] { left: 0; top: auto; bottom: calc(var(--r) + 3px); transform: translateX(-50%); }
+.gpin .label[data-side="right"] { left: calc(var(--r) + 5px); top: 0; transform: translateY(-50%); }
+.gpin .label[data-side="left"] { left: auto; right: calc(var(--r) + 5px); top: 0; transform: translateY(-50%); }
+.gpin .label .nm { max-width: clamp(156px, 46vw, 200px); overflow: hidden; text-overflow: ellipsis; padding: 0 2px; margin: 0 -2px; }
 .gpin .label b { font-weight: 500; font-size: 14px; color: var(--ink-2); }
 .gpin .label i { font-style: normal; font-size: 10px; margin-left: 1px; vertical-align: 1.5px; }
 .gpin .label.crowded, .leg.crowded { visibility: hidden; opacity: 0; pointer-events: none; }
@@ -47,8 +50,9 @@
 /* Chosen, or pointed at from the itinerary. */
 @media (hover: hover) { .gpin .ring:hover { transform: scale(1.08); } }
 .gpin.on .ring, .gpin.near .ring { transform: scale(1.22); }
-.gpin.on .label.crowded, .gpin.near .label.crowded { visibility: visible; opacity: 1; pointer-events: auto; }
-/* "Next stop": the two ends of the walk stand; the rest of the trip steps back. */
+/* "Next stop": the two ends of the walk stand; the rest of the trip steps back.
+   The signboard says how far it is, so the line does not say it again. */
+.map.travel .leg { display: none; }
 .gpin { transition: opacity 200ms; }
 .map.travel .gpin:not(.on):not(.near) { opacity: 0.32; }
 .map.travel .gpin:not(.on):not(.near) .label { display: none; }

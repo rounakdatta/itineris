@@ -35,7 +35,7 @@ describe("Google Maps loader", () => {
     const p = loadGoogleMaps({ key: "k&y", win: window });
     const s = injected();
     expect(s.async).toBe(true);
-    expect(s.src).toBe(`https://maps.googleapis.com/maps/api/js?key=k%26y&v=weekly&loading=async&libraries=maps,marker&callback=${CALLBACK}`);
+    expect(s.src).toBe(`https://maps.googleapis.com/maps/api/js?key=k%26y&v=weekly&loading=async&libraries=maps&callback=${CALLBACK}`);
     loadGoogleMaps({ key: "k&y", win: window });
     expect(document.querySelectorAll("script[src*='maps.googleapis.com']")).toHaveLength(1);   // memoised
     window.google = { maps: { importLibrary: async () => ({}) } };

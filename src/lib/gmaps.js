@@ -18,7 +18,7 @@ export function loadGoogleMaps({ key, timeout = 20000, win = globalThis } = {}) 
     const t = setTimeout(() => finish(new Error("Google Maps did not load in time")), timeout);
     win[CALLBACK] = () => finish(null);
     win.gm_authFailure = () => finish(new Error("Google Maps refused this API key"));
-    s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&v=weekly&loading=async&libraries=maps,marker&callback=${CALLBACK}`;
+    s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&v=weekly&loading=async&libraries=maps&callback=${CALLBACK}`;
     s.async = true;
     s.onerror = () => finish(new Error("Google Maps script could not be loaded"));
     win.document.head.appendChild(s);
