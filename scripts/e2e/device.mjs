@@ -101,6 +101,9 @@ export async function pinch({ ok, start, note }) {
     const s = getComputedStyle(el), m = new DOMMatrixReadOnly(getComputedStyle(el.querySelector(".media")).transform);
     return { z: +s.getPropertyValue("--z"), x: parseFloat(s.getPropertyValue("--zx")), y: parseFloat(s.getPropertyValue("--zy")), zoomed: el.classList.contains("zoomed"), pinching: el.classList.contains("pinching"), drawn: [m.a, m.e, m.f].map((v) => +v.toFixed(2)).join() };
   });
+  // The same, once it has stopped easing: how long that takes is the machine's
+  // business, and a busy one was caught halfway.
+  const rest = async () => { await p.until(() => document.querySelector(".story .media").getAnimations().every((a) => a.playState !== "running"), 3000); return frame(); };
   // How far a photo this size may be moved before its edge shows.
   const room = () => p.ask(() => {
     const el = document.querySelector(".story"), r = el.getBoundingClientRect(), i = el.querySelector("img.media"), z = +getComputedStyle(el).getPropertyValue("--z");
@@ -130,15 +133,15 @@ export async function pinch({ ok, start, note }) {
   const shows = await p.ask(() => Object.fromEntries([".bars", "footer", ".close"].map((s) => [s, +getComputedStyle(document.querySelector(`.story ${s}`)).opacity])));
   ok("the rest gets out of the way, except the way out", shows[".bars"] === 0 && shows.footer === 0 && shows[".close"] > 0.6, JSON.stringify(shows));
   await tap(MID);
-  ok("a tap brings it back exactly as it was, on the same photo", (await frame()).drawn === "1,0,0" && !(await frame()).zoomed && (await p.hash()) === "#m/m001", JSON.stringify(await frame()));
+  ok("a tap brings it back exactly as it was, on the same photo", (await rest()).drawn === "1,0,0" && !(await frame()).zoomed && (await p.hash()) === "#m/m001", JSON.stringify(await frame()));
   const on = await clock(); await sleep(900);
   ok("...and the clock goes on from where it stopped", on >= still - 1 && (await clock()) > on + 5, `${still.toFixed(1)}% then ${on.toFixed(1)}% then ${(await clock()).toFixed(1)}%`);
   await zoomIn(); await (await spread(300, 60))();
-  ok("closed again by two fingers, it settles square and no smaller", (await frame()).z === 1 && (await frame()).drawn === "1,0,0", JSON.stringify(await frame()));
+  ok("closed again by two fingers, it settles square and no smaller", (await rest()).z === 1 && (await frame()).drawn === "1,0,0", JSON.stringify(await frame()));
   await tap({ x: 320, y: 420 });
   ok("then a tap is a tap again", (await p.hash()) === "#m/m002", await p.hash());
   await zoomIn(); await p.key("ArrowRight"); await p.until(() => !document.querySelector(".story.handoff"));
-  ok("the next photo starts as it is, whatever was done to the last", (await p.hash()) === "#m/m003" && !(await frame()).zoomed && (await frame()).drawn === "1,0,0", JSON.stringify(await frame()));
+  ok("the next photo starts as it is, whatever was done to the last", (await p.hash()) === "#m/m003" && !(await rest()).zoomed && (await frame()).drawn === "1,0,0", JSON.stringify(await frame()));
   await zoomIn(); await p.press(".story .close");
   ok("the cross closes it from anywhere", await p.gone(".story"));
 
@@ -171,5 +174,5 @@ export async function pinch({ ok, start, note }) {
   const v = await p.ask(() => { const e = document.querySelector("video.media"); return { by: +new DOMMatrixReadOnly(getComputedStyle(e).transform).a.toFixed(2), playing: !e.paused }; });
   ok("a video comes closer the same way, and plays on", v.by > 1.5 && v.playing, JSON.stringify(v));
   await tap(MID);
-  ok("...and goes back the same way", (await frame()).drawn === "1,0,0" && (await p.hash()) === `#m/${id}`);
+  ok("...and goes back the same way", (await rest()).drawn === "1,0,0" && (await p.hash()) === `#m/${id}`);
 }
