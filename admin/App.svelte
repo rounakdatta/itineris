@@ -287,6 +287,9 @@
     if (!me.signedIn) return;
     stopEdits = edits.start(me.email);
     await refresh();
+    // Not sooner: an answer about a photo that is not on the page yet is lost,
+    // and the photo with it until the next read.
+    edits.flush();
   }
   onMount(() => {
     start();

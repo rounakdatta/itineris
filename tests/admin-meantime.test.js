@@ -163,6 +163,17 @@ describe("no line at all", { timeout: 20_000 }, () => {
     await start();
     await waitFor(() => expect(on("ann").caption).toBe("Kaya toast"));
   });
+  it("...and opened again, the photo is there from the first with the words on it", async () => {
+    // Heard before the library had come, the answer had no photo to go to, and
+    // the read behind it was taken for an older one: the photo was gone.
+    localStorage.setItem("itineris-said/t@example.com", JSON.stringify({ ann: { place: "Ann's" } }));
+    server.hold.library = gate(); render(App); await settle(60);
+    const late = server.hold.library; delete server.hold.library; late.open();
+    await screen.findByRole("button", { name: "Select" });
+    expect(cell("Ann's")).toBeInTheDocument();
+    await waitFor(() => expect(on("ann").place).toBe("Ann's")); await reread();
+    expect(cell("Ann's")).toBeInTheDocument();
+  });
   it("the copy on the device never replaces what is on the page", async () => {
     await start();
     server.cached = library();                 // what the worker hands over when a read finds no network

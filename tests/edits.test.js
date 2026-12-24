@@ -36,7 +36,7 @@ describe("what was said", () => {
 
 describe("words on their way to the server", () => {
   let api, online, stops;
-  const make = (account = "t@example.com") => { const e = new Edits({ api, online: () => online }); e.heard = []; e.onHeard = (...a) => e.heard.push(a); stops.push(e.start(account)); return e; };
+  const make = (account = "t@example.com") => { const e = new Edits({ api, online: () => online }); e.heard = []; e.onHeard = (...a) => e.heard.push(a); stops.push(e.start(account)); e.flush(); return e; };
   const kept = () => Object.keys(localStorage).filter((k) => k.startsWith("itineris-said/"));
   beforeEach(() => { localStorage.clear(); online = true; stops = []; api = { patch: vi.fn(async (id, b) => ({ id, ...b })), patchGallery: vi.fn(async () => ({})) }; });
   afterEach(() => { for (const stop of stops) stop(); vi.useRealTimers(); });

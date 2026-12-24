@@ -50,14 +50,14 @@ export class Edits {
     this.emit();
   }
 
-  // Ids mean something in one person's library only. Returns how to stop.
+  // Ids mean something in one person's library only. What was kept is there at
+  // once; the first flush() is for whoever has the library. Returns how to stop.
   start(account, win = globalThis) {
     this.key = `itineris-said/${account}`;
     this.#read(); this.emit();
     const go = () => { this.flush(); }, seen = () => { if (win.document?.visibilityState === "visible") go(); };
     const elsewhere = (e) => { if (e.key === this.key) { this.#read(); this.emit(); } };
     win.addEventListener?.("online", go); win.addEventListener?.("storage", elsewhere); win.document?.addEventListener?.("visibilitychange", seen);
-    go();
     return () => { clearTimeout(this.timer); win.removeEventListener?.("online", go); win.removeEventListener?.("storage", elsewhere); win.document?.removeEventListener?.("visibilitychange", seen); };
   }
 
