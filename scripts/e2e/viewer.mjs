@@ -15,7 +15,9 @@ const handedOver = (p) => p.until(() => !document.querySelector(".story.handoff"
 // a busy machine can let a photo's five seconds run out, twice.
 const tapAcross = (p, x) => p.ask(async (at) => {
   const frame = () => new Promise(requestAnimationFrame);
-  while (document.querySelector(".story.handoff, .handoff-veil")) await frame();
+  // The board has gone and the photo has grown back. On a busy machine the first
+  // can be a frame or two ahead of the second.
+  while (document.querySelector(".story.handoff, .handoff-veil") || document.querySelector(".story").getBoundingClientRect().width < innerWidth) await frame();
   const was = location.hash, el = document.elementFromPoint(at, 450), o = { bubbles: true, cancelable: true, clientX: at, clientY: 450, pointerId: 1, pointerType: "touch", isPrimary: true };
   el.dispatchEvent(new PointerEvent("pointerdown", o)); el.dispatchEvent(new PointerEvent("pointerup", o));
   await frame();
