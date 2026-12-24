@@ -341,7 +341,10 @@
           {/if}
           <div class="acts">
             {#if shown.length}
-              <button class="btn" aria-pressed={selectMode} onclick={() => (selectMode ? exitSelect() : (selectMode = true))}>{selectMode ? "Done" : "Select"}</button>
+              <!-- The bar at the foot has a Done of its own, and it stays in
+                   reach. This one keeps its room, so nothing moves under a
+                   hand that is choosing. -->
+              <button class="btn" aria-pressed={selectMode} style:visibility={selectMode && selection.size ? "hidden" : null} onclick={() => (selectMode ? exitSelect() : (selectMode = true))}>{selectMode ? "Done" : "Select"}</button>
             {/if}
             <!-- Choosing photos is one job and adding them is another. -->
             {#if !selectMode}

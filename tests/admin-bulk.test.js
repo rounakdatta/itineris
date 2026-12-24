@@ -89,6 +89,12 @@ describe("BulkBar: galleries", () => {
     expect(screen.getByRole("heading", { name: "“Trip mates” is ready to send" })).toBeInTheDocument();
     expect(screen.getByRole("code")).toHaveTextContent("localhost:3000/g/newgallery12");
     expect(onExit).not.toHaveBeenCalled();                              // the link is not snatched away
+    // One way on from here. The tools stayed underneath, with a Done of their
+    // own, and which of the two finished what was anybody's guess.
+    expect(screen.queryByText("2 selected")).toBeNull();
+    expect(screen.getAllByRole("button", { name: /^Done/ })).toHaveLength(1);
+    await press("Done");
+    expect(onExit).toHaveBeenCalledTimes(1);
   });
   it("with no gallery yet, Gallery goes straight to naming the first", async () => {
     render(BulkBar, { chosen: two(), galleries: [] });

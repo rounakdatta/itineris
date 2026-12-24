@@ -185,6 +185,18 @@ describe("admin App: working through a library", { timeout: 15_000 }, () => {
     expect(screen.queryByLabelText("Title")).toBeNull();   // it has somewhere to be already
   });
 
+  it("there is one Done at a time: up here until something is chosen, and then on the bar", async () => {
+    render(App);
+    await waitFor(() => expect(cells()).toHaveLength(2));
+    await press("Select");
+    expect(screen.getByRole("button", { name: /^Done/ }).closest(".bulk")).toBeNull();
+    await fireEvent.click(cells()[0]);
+    const done = screen.getByRole("button", { name: /^Done/ });       // one, or this throws
+    expect(done.closest(".bulk")).not.toBeNull();
+    await fireEvent.click(done);
+    expect(screen.getByRole("button", { name: "Select" })).toBeVisible();
+  });
+
   it("choosing ends with Escape, and with changing what is showing", async () => {
     render(App);
     await waitFor(() => expect(cells()).toHaveLength(2));

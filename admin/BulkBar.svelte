@@ -89,7 +89,9 @@
         <button class="btn" onclick={() => (mode = null)}>Keep</button>
         <button class="btn alarm" disabled={busy} onclick={remove}>{busy ? "Deleting…" : "Delete"}</button>
       </div>
-    {:else}
+    {:else if !made}
+      <!-- With a link in hand there is one thing left to do about these, and
+           one Done: there used to be two, one under the other. -->
       <div class="row">
         <strong>{n} selected</strong>
         <div class="acts">
@@ -115,6 +117,7 @@
   .act[aria-expanded="true"] { background: var(--paper-2); }
   @media (hover: hover) { .act:hover { background: var(--paper-2); } }
   .more { display: grid; gap: 14px; max-height: min(68dvh, 640px); padding: 18px 0 16px; overflow-y: auto; overscroll-behavior: contain; border-bottom: 1px solid var(--rule); }
+  .more:last-child { border-bottom: 0; }
   h2 { margin: 0; font-size: 21px; font-weight: 800; line-height: 1.15; }
   .picks { display: flex; flex-wrap: wrap; gap: 6px; }
   .picks .chip span { overflow: hidden; text-overflow: ellipsis; line-height: 1.3; }
