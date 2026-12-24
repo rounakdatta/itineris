@@ -50,9 +50,10 @@
     <button type="button" class="opt" aria-pressed={st.bg === "light"} onclick={() => set({ bg: "light" })}>Light</button>
     {#each ACCENTS as c (c)}<button type="button" class="dot" style={`--c:${c}`} aria-label={`Colour ${c}`} aria-pressed={st.bg === c} onclick={() => set({ bg: c })}></button>{/each}
     {#if st.bg === "none"}
-      <span class="gap"></span>
-      <button type="button" class="opt" aria-pressed={st.ink === "light"} onclick={() => set({ ink: "light" })}>Light text</button>
-      <button type="button" class="opt" aria-pressed={st.ink === "dark"} onclick={() => set({ ink: "dark" })}>Dark text</button>
+      <span class="ink">
+        <button type="button" class="opt" aria-pressed={st.ink === "light"} onclick={() => set({ ink: "light" })}>Light text</button>
+        <button type="button" class="opt" aria-pressed={st.ink === "dark"} onclick={() => set({ ink: "dark" })}>Dark text</button>
+      </span>
     {/if}
   </div>
   <span class="lbl" id="tilt-lbl">Tilt</span>
@@ -81,6 +82,7 @@
   .dot { position: relative; width: 28px; height: 28px; margin: 3px 2px; padding: 0; border: 0; border-radius: 3px; background: var(--c); }
   .dot[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px var(--ink); }
   .gap { width: 8px; }
+  .ink { display: flex; gap: 5px; }
   .tilt input { flex: 1 1 120px; min-width: 90px; margin: 0; height: 34px; accent-color: var(--ink); }
   .deg { min-width: 3em; text-align: right; font-weight: 700; font-variant-numeric: lining-nums tabular-nums; }
 </style>

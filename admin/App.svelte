@@ -5,7 +5,7 @@
   import { TAG_COLOR } from "../src/lib/data.js";
   import { Outbox as OutboxQueue, metaToSend } from "./lib/outbox.js";
   import { exifToIso } from "./lib/exif.js";
-  import { between, byTime, wallOrder } from "./lib/wall.js";
+  import { around, between, byTime, wallOrder } from "./lib/wall.js";
   import { extractMapsUrl } from "../server/links.js";
   import Icon from "../src/components/Icon.svelte";
   import Mark from "../src/components/Mark.svelte";
@@ -93,14 +93,8 @@
     if (!steps || typeof Image === "undefined") return;
     for (const id of [steps.next, steps.prev]) { const m = moments.find((x) => x.id === id); if (m) new Image().src = stillUrl(m.media); }
   });
-  // The nearest photos either side in time that have a place, to borrow it from.
-  const neighbours = $derived.by(() => {
-    if (!editing) return { prev: null, next: null };
-    const sorted = [...moments].sort(byTime);
-    const i = sorted.findIndex((m) => m.id === editing.id);
-    const placed = (m) => !unplaced(m);
-    return { prev: sorted.slice(0, i).reverse().find(placed) ?? null, next: sorted.slice(i + 1).find(placed) ?? null };
-  });
+  // Whose place it could borrow, on its way up or here already.
+  const neighbours = $derived(editing || pendingMoment ? around(moments, editing ?? pendingMoment) : { prev: null, next: null });
   const closeSheet = () => { editingId = pendingEditId = null; };
   // A phone's back gesture closes the photo, not the app. The editor can refuse
   // once: it has unsaved words in it, and asks.
@@ -380,7 +374,7 @@
   </main>
 
   {#if selectMode && selection.size}
-    <BulkBar {chosen} {galleries} {suggestions} {known} {placesEnabled} onChange={refresh} onExit={exitSelect} />
+    <BulkBar {chosen} neighbours={chosen.length ? around(moments, chosen[0]) : {}} {galleries} {suggestions} {known} {placesEnabled} onChange={refresh} onExit={exitSelect} />
   {/if}
 </div>
 
@@ -390,7 +384,7 @@
   {/key}
 {:else if pendingMoment}
   {#key pendingMoment.id}
-    <MomentEditor bind:this={sheet} moment={pendingMoment} pending {galleries} {suggestions} {known} {placesEnabled}
+    <MomentEditor bind:this={sheet} moment={pendingMoment} pending {galleries} {suggestions} {neighbours} {known} {placesEnabled}
       onSaveLocal={async (meta) => { await outbox.updateMeta(pendingMoment.id, meta); closeSheet(); }}
       onDeleted={async (id) => { await outbox.remove(id); closeSheet(); }}
       onClose={closeSheet} />

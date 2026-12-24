@@ -24,6 +24,15 @@ export function between(order, a, b) {
   return order.slice(Math.min(i, j), Math.max(i, j) + 1).map((m) => m.id);
 }
 
+// The photos on the map taken just before this one and just after: nearly
+// always where it was taken too. Further off than a long weekend it is another
+// trip, and no guess is better than the wrong city.
+const SAME_TRIP = 3 * 864e5;
+export function around(moments, m) {
+  const near = moments.filter((x) => x.id !== m.id && Number.isFinite(x.lat) && Number.isFinite(x.lng) && Math.abs(Date.parse(x.t) - Date.parse(m.t)) <= SAME_TRIP).sort(byTime);
+  return { prev: near.filter((x) => byTime(x, m) < 0).at(-1) ?? null, next: near.find((x) => byTime(x, m) > 0) ?? null };
+}
+
 // Width over height, for a photo that has said. Three by four until it does.
 export const shapeOf = (media) => (media?.w > 0 && media?.h > 0 ? media.w / media.h : 0.75);
 

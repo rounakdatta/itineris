@@ -67,8 +67,9 @@
 
 <style>
   /* The words take what they need and the map has the rest, so a tablet gets a
-     bigger map and not an empty foot. */
-  .hello { display: grid; grid-template-rows: minmax(max(44dvh, 250px), 1fr) auto; min-height: 100dvh; }
+     bigger map and not an empty foot. The least it may have is what leaves both
+     buttons on the smallest phone's first screen. */
+  .hello { display: grid; grid-template-rows: minmax(max(38dvh, 200px), 1fr) auto; min-height: 100dvh; }
   .ground { grid-row: 1; position: relative; background: var(--paper-2); }
   .say { display: grid; align-content: start; padding: 20px max(22px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(22px, env(safe-area-inset-left)); }
   .name { display: flex; align-items: center; gap: 9px; margin: 0; font-size: 24px; font-weight: 800; letter-spacing: -0.005em; }

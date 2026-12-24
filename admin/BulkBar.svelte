@@ -8,7 +8,7 @@
   import GalleryForm from "./GalleryForm.svelte";
   import GalleryLink from "./GalleryLink.svelte";
 
-  let { chosen = [], galleries = [], suggestions = [], known = [], placesEnabled = false, onChange, onExit } = $props();
+  let { chosen = [], neighbours = {}, galleries = [], suggestions = [], known = [], placesEnabled = false, onChange, onExit } = $props();
   let busy = $state(false);
   let error = $state(null);
   let mode = $state(null);      // null | "gallery" | "tag" | "place" | "delete"
@@ -74,7 +74,7 @@
           </form>
         {:else if mode === "place"}
           <h2>Put {lot} at one place</h2>
-          <MapPicker lat={lat === "" ? null : +lat} lng={lng === "" ? null : +lng} shot={stillUrl(chosen[0]?.media, "thumb")} hint={chosen.find((m) => Number.isFinite(m.lat)) ?? null} {known} {placesEnabled} onChange={(a, b) => { lat = a; lng = b; }} onPlace={(name) => (place = name)} onLink={(u) => (mapsUrl = u)} onPick={(p) => (placeId = p?.placeId ?? null)} />
+          <MapPicker lat={lat === "" ? null : +lat} lng={lng === "" ? null : +lng} shot={stillUrl(chosen[0]?.media, "thumb")} hint={chosen.find((m) => Number.isFinite(m.lat)) ?? neighbours.prev ?? neighbours.next ?? null} {known} {placesEnabled} onChange={(a, b) => { lat = a; lng = b; }} onPlace={(name) => (place = name)} onLink={(u) => (mapsUrl = u)} onPick={(p) => (placeId = p?.placeId ?? null)} />
           <div class="line">
             <input bind:value={place} placeholder="What the place is called" aria-label="Place name" autocomplete="off" />
             <button class="btn ink" disabled={busy || !at} onclick={setPlace}>{at ? `Put ${lot} here` : "Pick a spot first"}</button>

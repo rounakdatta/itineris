@@ -219,6 +219,9 @@
   .flag { left: 7px; bottom: 7px; padding: 0 4px; font: 700 13px/1 var(--sans); }
   .flag.loc { left: 7px; top: 7px; bottom: auto; }
   .flag.err { background: #b3261e; }
+  /* The tags run along the same edge, and make room. */
+  .vid, .flag { z-index: 1; }
+  .flag:not(.loc) ~ .tags { padding-left: 28px; } .vid ~ .tags { padding-right: 28px; }
   .bar { position: absolute; left: 4px; right: 4px; bottom: 4px; height: 5px; background: rgba(12, 20, 30, 0.45); }
   .bar span { display: block; height: 100%; background: var(--way); transition: width 160ms linear; }
   .tags { position: absolute; inset: auto 4px 4px; padding: 14px 5px 3px; overflow: hidden; background: linear-gradient(to top, rgba(12, 20, 30, 0.8), transparent); color: #fff; font: 700 12px/1.2 var(--sans); text-align: left; text-overflow: ellipsis; white-space: nowrap; }

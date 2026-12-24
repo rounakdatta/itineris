@@ -172,9 +172,20 @@ describe("MomentEditor: a whole trip in one sitting", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(api.patch).not.toHaveBeenCalled();
   });
-  it("nothing changed, nothing asked", async () => {
+  // Every shape a photo has been stored in is one somebody may only be looking
+  // at. A time without seconds came back out of the fields with them, so
+  // opening such a photo and closing it asked to save nothing.
+  it.each([
+    ["as they are stored now", {}],
+    ["a time without seconds", { t: "2026-03-18T11:00+08:00" }],
+    ["a caption from before there could be several", { caption: "Kaya toast", captionStyle: { font: "retro", y: 0.4 } }],
+    ["several captions", { caption: "One", captions: [{ text: "One", rot: -8 }, { text: "Two", x: 0.2 }] }],
+    ["known to Google, never pinned", { google: { placeId: "ChIJx", rating: 4.7 } }],
+    ["nowhere, called nothing, in nothing", { lat: null, lng: null, place: null, caption: null, tags: [], galleries: undefined }],
+  ])("nothing changed, nothing asked: %s", async (_, stored) => {
     const onClose = vi.fn();
-    render(MomentEditor, { moment, galleries, onClose });
+    render(MomentEditor, { moment: { ...moment, ...stored }, galleries, onClose });
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
     await fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
@@ -230,6 +241,11 @@ describe("MomentEditor: what Google says", () => {
     expect(api.refreshGoogle).toHaveBeenCalledWith("m1");
     expect(screen.getByText("4.5")).toBeInTheDocument(); expect(screen.getByText(/Museum/)).toBeInTheDocument();
     expect(onSaved).toHaveBeenCalled();
+    // Another place than last time, and the photo goes by that one from now on:
+    // the next Save used to pin it to the answer that had just been replaced.
+    await fireEvent.input(screen.getByLabelText("Caption"), { target: { value: "Laksa" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Save" })); await flush();
+    expect(api.patch).toHaveBeenCalledWith("m1", expect.objectContaining({ placeId: "ChIJx" }));
   });
   it("keeps its own bookkeeping to itself when there is nothing to say", () => {
     // "Google: not looked up yet" appeared on every photo with no place named
@@ -242,6 +258,22 @@ describe("MomentEditor: what Google says", () => {
   it("...but offers the lookup as soon as there is a place to look up", () => {
     render(MomentEditor, { moment: { ...moment, place: "Chinatown Complex", google: null }, galleries, onClose: () => {} });
     expect(screen.getByTitle(/Ask Google about this place again/)).toBeInTheDocument();
+  });
+  it("a photo moved somewhere else does not take the last place's stars along", async () => {
+    const known = [{ key: "n:laksa", name: "328 Katong Laksa", lat: 1.305, lng: 103.905, placeId: null, mapsUrl: null, google: null, count: 1 }];
+    const was = { ...moment, placeId: "ChIJa", google: { placeId: "ChIJa", rating: 4.2, ratingCount: 120, type: "Cafe" } };
+    render(MomentEditor, { moment: was, galleries, known, onClose: () => {} });
+    const place = screen.getByLabelText("Place"), stars = () => screen.queryByText("4.2"), ask = () => screen.queryByTitle(/Ask Google about this place again/);
+    // Called something of one's own, a pinned place is still that place. Google
+    // would be asked about the name that was saved, though, so not yet.
+    await fireEvent.input(place, { target: { value: "Ah Ma's café" } });
+    expect(stars()).toBeInTheDocument(); expect(ask()).toBeNull();
+    await fireEvent.input(place, { target: { value: "Chinatown" } });
+    expect(ask()).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Move it on the map" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "328 Katong Laksa" }));
+    expect(place).toHaveValue("328 Katong Laksa");
+    expect(stars()).toBeNull(); expect(ask()).toBeNull();
   });
 });
 

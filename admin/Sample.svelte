@@ -35,6 +35,15 @@
     const x = Math.max(14, Math.min(W - w - 14, p.x - w / 2)), y = Math.max(14, Math.min(H - h - 26, p.y - h / 2));
     print = { i, stop, src: m.print, w, h, x, y, dx: p.x - x - w / 2, dy: p.y - y - h / 2, s: 46 / Math.max(w, h) };
   }
+  // A name half behind the photograph reads as a mistake, so it steps aside
+  // while the photograph is there. The photograph has its own underneath.
+  $effect(() => {
+    const p = print, s = stage.getBoundingClientRect(), air = 4;       // round the letters, inside their box
+    for (const e of stage.querySelectorAll(".label, .leg")) {
+      const r = e.getBoundingClientRect(), x = r.left - s.left, y = r.top - s.top;
+      e.classList.toggle("aside", !!p && x + air < p.x + p.w && x + r.width - air > p.x && y + air < p.y + p.h && y + r.height - air > p.y);
+    }
+  });
   const outOfThePin = (_, { dx, dy, s, duration }) => ({ duration, easing: cubicOut, css: (t, u) => `transform: translate(${u * dx}px, ${u * dy}px) scale(${s + (1 - s) * t}); opacity: ${Math.min(1, t * 5)}` });
 
   // The tour, written down in the order it happens. Each `yield` is a frame and
@@ -122,6 +131,7 @@
   .print img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .where { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 18px; font-weight: 800; white-space: nowrap; }
   .where b { min-width: 21px; height: 21px; padding: 0 5px; border-radius: 2px; background: var(--way); font: 800 15px/21px var(--sans); font-variant-numeric: lining-nums; text-align: center; }
+  .stage :global(.aside) { opacity: 0; }
   .credit { position: absolute; right: 0; bottom: 0; z-index: 1; padding: 1px 6px; background: color-mix(in srgb, var(--paper) 72%, transparent); color: var(--ink-2); font: 500 11px/1.5 system-ui, sans-serif; text-decoration: none; }
   .credit:hover { text-decoration: underline; }
 </style>

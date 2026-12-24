@@ -112,6 +112,17 @@ describe("BulkBar: one place for all of them", () => {
     await press("Put both here"); await flush();
     expect(api.bulk).toHaveBeenCalledWith(["a", "b"], { lat: 37.7619, lng: -122.4194, place: "Yamo", mapsUrl: "https://maps.google.com/?cid=77", placeId: "ChIJyamo" });
   });
+  it("the map opens where the photos around them were, and on the world when nobody knows", async () => {
+    // Photos sent from a phone arrive without a place, a whole trip at a time.
+    // Their map opened on the globe with the trip's other photos all in one city.
+    const maps = (await import("maplibre-gl")).default.Map.instances;
+    const { unmount } = render(BulkBar, { chosen: two(), galleries, neighbours: { prev: null, next: { id: "n", lat: 1.29, lng: 103.86 } } });
+    await press("Place"); await flush();
+    expect(maps.at(-1).options).toMatchObject({ center: [103.86, 1.29], zoom: 14 });
+    unmount();
+    render(BulkBar, { chosen: two(), galleries }); await press("Place"); await flush();
+    expect(maps.at(-1).options.zoom).toBeLessThan(2);
+  });
   it("a spot pressed on the map needs no name, and leaves the names they have", async () => {
     render(BulkBar, { chosen: two({ place: "Somewhere" }), galleries }); await press("Place"); await flush();
     const map = (await import("maplibre-gl")).default.Map.instances.at(-1);

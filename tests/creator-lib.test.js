@@ -2,7 +2,7 @@
 // The creator's own small sums: the order photos stand in, what a trip is
 // called before anybody has called it anything, and what was in a drop.
 import { describe, it, expect } from "vitest";
-import { between, contactSheet, daysOf, shapeOf, wallOrder } from "../admin/lib/wall.js";
+import { around, between, contactSheet, daysOf, shapeOf, wallOrder } from "../admin/lib/wall.js";
 import { placesIn, suggestTitle } from "../admin/lib/suggest.js";
 import { filesIn, usable } from "../admin/lib/files.js";
 
@@ -24,6 +24,18 @@ describe("the wall", () => {
     expect(between(order, "c", "a2")).toEqual(["c", "a", "a2"]);
     expect(between(order, "b", "a")).toEqual(["a", "a2", "b"]);
     expect(between(order, "gone", "b")).toEqual(["b"]);        // it was filtered away since
+  });
+  it("a photo with no place borrows from the ones either side of it, on the same trip", () => {
+    const here = { lat: 1.28, lng: 103.84 }, lost = { lat: null, lng: null };
+    const trip = [at("bay", "03-16T21:00", here), at("lost", "03-17T09:00", lost), at("zoo", "03-14T09:00", here), at("fort", "03-18T10:00", here), at("rome", "06-02T10:00", { lat: 41.9, lng: 12.5 })];
+    const ends = (m) => { const { prev, next } = around(trip, m); return [prev?.id ?? null, next?.id ?? null]; };
+    expect(ends(trip[1])).toEqual(["bay", "fort"]);
+    expect(ends(at("queued", "03-17T09:30", lost))).toEqual(["bay", "fort"]);            // not in the library yet, the same answer
+    expect(ends(trip[0])).toEqual(["zoo", "fort"]);                                      // never itself
+    // Three months on is not "the next photo", it is another holiday. This
+    // offered Rome as the place of a photo taken in Singapore.
+    expect(ends(trip[3])).toEqual(["bay", null]);
+    expect(ends(at("home", "04-20T10:00", lost))).toEqual([null, null]);
   });
   it("a photo that never said its shape stands upright, like most of them", () => {
     expect(shapeOf({ w: 1600, h: 900 })).toBeCloseTo(1.78);

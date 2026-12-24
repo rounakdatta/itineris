@@ -57,21 +57,27 @@
   let sheet;
   async function refreshGoogle() {
     googleBusy = true; googleNote = null;
-    try { const r = await api.refreshGoogle(moment.id); google = r.google ?? null; if (r.placesError) googleNote = r.placesError; else if (!google?.placeId) googleNote = "Google has nothing by that name near this spot."; onSaved?.(r); }
+    try { const r = await api.refreshGoogle(moment.id); google = r.google ?? null; placeId = r.placeId ?? google?.placeId ?? null; if (r.placesError) googleNote = r.placesError; else if (!google?.placeId) googleNote = "Google has nothing by that name near this spot."; onSaved?.(r); }
     catch (e) { googleNote = e.message; }
     finally { googleBusy = false; }
   }
 
-  const t = $derived(local && offset ? joinIso({ local, seconds: local === t0.local ? t0.seconds : ":00", offset }) : moment.t);
+  // A time nobody touched is the one it came with, to the letter. Taken apart
+  // and put together again, "11:00+08:00" gained seconds, and a photo that had
+  // only been looked at asked to be saved.
+  const t = $derived(local && offset && (local !== t0.local || offset !== t0.offset) ? joinIso({ local, seconds: local === t0.local ? t0.seconds : ":00", offset }) : moment.t);
   const offsets = $derived(OFFSETS.includes(offset) ? OFFSETS : [...OFFSETS, offset].sort());
   const numLat = $derived(lat === "" || lat === null ? null : +lat);
   const numLng = $derived(lng === "" || lng === null ? null : +lng);
   const placed = $derived(numLat !== null && numLng !== null);
-  const dirty = $derived(
-    JSON.stringify(written) !== JSON.stringify(captionsOf(moment)) || place !== (moment.place ?? "") || tags.join() !== moment.tags.join() ||
-    String(lat) !== String(moment.lat ?? "") || String(lng) !== String(moment.lng ?? "") || t !== moment.t || (mapsUrl ?? null) !== (moment.mapsUrl ?? null) || (placeId ?? null) !== (moment.placeId ?? moment.google?.placeId ?? null) ||
-    inGalleries.slice().sort().join() !== (moment.galleries ?? []).slice().sort().join()
-  );
+  const moved = $derived(place !== (moment.place ?? "") || String(lat) !== String(moment.lat ?? "") || String(lng) !== String(moment.lng ?? "") ||
+    (mapsUrl ?? null) !== (moment.mapsUrl ?? null) || (placeId ?? null) !== (moment.placeId ?? moment.google?.placeId ?? null));
+  const dirty = $derived(moved || JSON.stringify(written) !== JSON.stringify(captionsOf(moment)) || tags.join() !== moment.tags.join() || t !== moment.t ||
+    inGalleries.slice().sort().join() !== (moment.galleries ?? []).slice().sort().join());
+  // Stars belong to a place and not to a photo: put somewhere else, it does not
+  // take the last place's along. And Google is asked about the place that was
+  // saved, so there is nothing to ask while it is being changed.
+  const stars = $derived(google?.placeId && google.placeId === placeId ? google : null);
   const offered = $derived(suggestions.filter((s) => !tags.includes(s) && (!tagDraft || s.includes(tagDraft.toLowerCase()))).slice(0, 8));
   // Where the photos either side of this one were: nearly always the answer.
   const nearby = $derived.by(() => {
@@ -98,7 +104,7 @@
     else if (e.key === "Backspace" && !tagDraft && tags.length) tags = tags.slice(0, -1);
   }
   function useLocation(m) { lat = m.lat; lng = m.lng; mapsUrl = m.mapsUrl ?? null; placeId = m.placeId ?? m.google?.placeId ?? null; if (!place.trim()) place = m.place ?? ""; }
-  function pickPlace(p) { if (!p) { placeId = null; return; } placeId = p.placeId ?? null; if (p.google) google = p.google; }
+  function pickPlace(p) { if (!p) { placeId = null; return; } placeId = p.placeId ?? null; google = p.google ?? null; }
   function toggleGallery(id) { inGalleries = inGalleries.includes(id) ? inGalleries.filter((x) => x !== id) : [...inGalleries, id]; }
 
   // True when it is safely kept. `stay`: somebody is on their way to the next one.
@@ -180,19 +186,21 @@
 
     <div class="group">
       <label class="field">Place<input bind:value={place} placeholder="Chinatown Complex" autocomplete="off" /></label>
-      {#if !pending && (google?.placeId || googleNote || place.trim())}
+      {#if !pending && (stars || (!moved && place.trim()))}
         <p class="google aside">
-          {#if google?.placeId}
-            <span><b>{Number.isFinite(google.rating) ? google.rating.toFixed(1) : "–"}</b><i aria-hidden="true">★</i>{#if google.ratingCount}{" "}({google.ratingCount.toLocaleString("en")}){/if}{#if google.type}, {google.type}{/if}</span>
+          {#if stars}
+            <span><b>{Number.isFinite(stars.rating) ? stars.rating.toFixed(1) : "–"}</b><i aria-hidden="true">★</i>{#if stars.ratingCount}{" "}({stars.ratingCount.toLocaleString("en")}){/if}{#if stars.type}, {stars.type}{/if}</span>
           {/if}
-          {#if googleNote}<span>{googleNote}</span>{/if}
-          <button type="button" class="link" disabled={googleBusy} onclick={refreshGoogle} title="Ask Google about this place again">{googleBusy ? "Asking…" : google?.placeId ? "Ask Google again" : "Ask Google about it"}</button>
+          {#if !moved}
+            {#if googleNote}<span>{googleNote}</span>{/if}
+            <button type="button" class="link" disabled={googleBusy} onclick={refreshGoogle} title="Ask Google about this place again">{googleBusy ? "Asking…" : stars ? "Ask Google again" : "Ask Google about it"}</button>
+          {/if}
         </p>
       {/if}
       <!-- Not an alarm: nearly every photo off a phone arrives like this, and
            this is where it is put right. -->
       {#if !placed}<p class="says aside">{moment.lat === null ? "No GPS in this photo, so it" : "It"} stays off the map until you place it.</p>
-      {:else if placeId}<p class="linked aside">Pinned to a Google place{#if google?.name}{": "}<b>{google.name}</b>{/if}, sharing one pin with every photo there. <button type="button" class="link" onclick={() => { placeId = null; mapsUrl = null; }}>Unpin</button></p>
+      {:else if placeId}<p class="linked aside">Pinned to a Google place{#if stars?.name}{": "}<b>{stars.name}</b>{/if}, sharing one pin with every photo there. <button type="button" class="link" onclick={() => { placeId = null; mapsUrl = null; }}>Unpin</button></p>
       {:else if mapsUrl}<p class="linked aside"><a href={mapsUrl} target="_blank" rel="noopener">Linked to the exact place on Google Maps</a> <button type="button" class="link" onclick={() => (mapsUrl = null)}>Unlink</button></p>{/if}
       <div class="do">
         <button type="button" class="btn small" aria-pressed={showMap} onclick={() => (showMap = !showMap)}><Icon name="pin" size={17} />{showMap ? "Hide the map" : placed ? "Move it on the map" : "Pick on map"}</button>
