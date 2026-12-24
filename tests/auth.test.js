@@ -90,5 +90,13 @@ describe("coming back from Google", () => {
     expect(safeNext("https://evil.example/steal")).toBe("/creator/");
     expect(safeNext("//evil.example/steal")).toBe("/creator/");
     expect(safeNext(undefined)).toBe("/creator/");
+    expect(safeNext("/creator/#galleries")).toBe("/creator/#galleries");
+  });
+  it("...as a browser reads it: these are all another site's address by the time it has", () => {
+    for (const next of ["/creator/..//evil.example", "/creator/%2e%2e//evil.example", "/\\evil.example", "/\t/evil.example", "/creator/..\\\\evil.example"]) {
+      const back = safeNext(next);
+      expect(new URL(back, "https://itineris.example").origin, next).toBe("https://itineris.example");
+      expect(back, next).toBe("/creator/");
+    }
   });
 });

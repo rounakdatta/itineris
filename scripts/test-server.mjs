@@ -695,6 +695,8 @@ try {
     ok("pressing Cancel at Google is not a fault to report", refused(await call("error=access_denied"), "/creator/?tab=galleries"));
     const away = await fetch(`${s6.BASE}/creator/auth/google?next=%2Fsomebody-elses-page`, { redirect: "manual" });
     ok("...and the word never lands on a page that would not know it", refused(await call("code=good&state=x", (away.headers.getSetCookie?.() ?? []).map((c) => c.split(";")[0]).join("; ")), "/creator/?trouble=again"));
+    const outside = await fetch(`${s6.BASE}/creator/auth/google?next=${encodeURIComponent("/creator/..//evil.example")}`, { redirect: "manual" });
+    ok("...nor on another site, however the address is written", refused(await call("error=access_denied", (outside.headers.getSetCookie?.() ?? []).map((c) => c.split(";")[0]).join("; ")), "/creator/"));
     ok("why is in the server's own log", /sign-in: the state did not match/.test(s6.log()) && /sign-in: /.test(s6.log()));
 
     const back = await fetch(`${s6.BASE}/creator/auth/callback?code=good&state=${encodeURIComponent(state)}`, { headers: { cookie: jar }, redirect: "manual" });
@@ -708,7 +710,9 @@ try {
     ok("...and it is their own empty journal", (await j(await fetch(`${s6.BASE}/creator/api/library`, { headers: signed }))).body.moments.length === 0);
     ok("...filed under their address", await exists(path.join(d6, "users", uidFor("ada@example.com"), "moments.json")));
 
-    const tampered = session.replace(/.$/, (ch) => (ch === "A" ? "B" : "A"));
+    // The first character of the signature: the last one ends in two bits that
+    // carry nothing, so one time in sixteen changing it changes nothing.
+    const tampered = session.replace(/\.(.)/, (_, ch) => (ch === "A" ? ".B" : ".A"));
     ok("a tampered session cookie is not a session", (await fetch(`${s6.BASE}/creator/api/library`, { headers: { cookie: tampered } })).status === 401);
 
     const out = await fetch(`${s6.BASE}/creator/auth/signout`, { method: "POST", headers: { cookie: session }, redirect: "manual" });
