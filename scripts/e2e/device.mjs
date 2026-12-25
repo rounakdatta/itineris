@@ -96,6 +96,9 @@ export async function pinch({ ok, start, note }) {
     const at = (d) => [{ x: MID.x - d / 2, y: MID.y }, { x: MID.x + d / 2, y: MID.y }];
     await touch("touchStart", at(from));
     for (let i = 1; i <= steps; i++) { await touch("touchMove", at(from + (to - from) * (i / steps))); await sleep(16); }
+    // The last of it is drawn a frame after it is sent, and a slow machine was
+    // looked at in between.
+    await p.ask(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
     return async () => { await touch("touchEnd", []); await sleep(340); };
   }
   const zoomIn = async (to = 300) => (await spread(80, to))();
