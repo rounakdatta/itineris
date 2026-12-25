@@ -7,7 +7,7 @@ const abs = (u) => (typeof u === "string" ? new URL(u, origin).href : u.url);
 // Just enough of the Cache API for the worker's code paths.
 class FakeCache {
   constructor() { this.map = new Map(); }
-  async add(u) { const r = await fetch(u); if (!r.ok) throw new Error(`add ${abs(u)}`); this.map.set(abs(u), r); }
+  async add(u) { const r = await fetch(u); if (!r.ok) throw new Error(`add ${abs(u)}`); await this.put(u, r); }
   async addAll(urls) { for (const u of urls) await this.add(u); }
   async put(req, res) { this.map.set(abs(req), res); }
   async match(req) { const r = this.map.get(abs(req)); return r ? r.clone() : undefined; }
@@ -169,6 +169,18 @@ describe("worker: serving", () => {
     it("...or when the server has the page and not the script, being halfway from one version to the other", async () => {
       network = (url) => (/index-3/.test(url) ? new Response("not found", { status: 404 }) : new Response(next));
       expect(await shown(10)).toBe("net:/index.html");
+    });
+    it("...or when it broke off on the way", async () => {
+      network = (url) => new Response(/index-3/.test(url) ? new ReadableStream({ pull(c) { c.error(new TypeError("network error")); } }) : next);
+      expect(await shown(10)).toBe("net:/index.html");
+    });
+    it("a phone with no room left to keep it shows it all the same", async () => {
+      // It cannot take a newer worker either: whatever this one shows it is what
+      // it will be looking at until somebody makes room.
+      (await caches.open("itineris-viewer-assets")).put = async () => { throw new DOMException("Quota exceeded.", "QuotaExceededError"); };
+      network = (url) => new Response(/index-3/.test(url) ? "code" : next);
+      expect(await shown(10)).toBe(next);
+      expect(await body(await request("/assets/index-3.js"))).toBe("code");
     });
   });
   it("with no network it is the page that is kept, whichever was asked for", async () => {

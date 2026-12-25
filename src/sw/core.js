@@ -88,6 +88,7 @@ export function installSw(sw, { app, version, precache, keep = precache, indexUr
   const offline = () => new Response("", { status: 503, statusText: "offline" });
 
   const held = async (req) => (await caches.match(req, { cacheName: SHELL })) ?? (await caches.match(req, { cacheName: ASSETS }));
+  const hold = (req, res) => caches.open(ASSETS).then((c) => c.put(req, res)).catch(() => {});   // if there is room for it
 
   // What the server says now, if it is here within two seconds, and what it runs
   // within two more: that is on the device already, but for the first visit after
@@ -108,14 +109,22 @@ export function installSw(sw, { app, version, precache, keep = precache, indexUr
   }
   async function bring(page) {
     const runs = [...(await page.text()).matchAll(/(?:src|href)="([^"]*\/assets\/[^"]+\.(?:js|css))"/g)].map((m) => m[1]);
-    await Promise.all(runs.map(async (file) => (await held(file)) ?? (await caches.open(ASSETS)).add(file)));
+    await Promise.all(runs.map(async (file) => {
+      if (await held(file)) return;
+      const res = await fetch(file);
+      if (!res.ok) throw new Error(`${file}: ${res.status}`);
+      // All of it here is what counts. A phone with no room left cannot hold it,
+      // nor take a newer worker, and would be shown the old page from then on.
+      await res.clone().blob();
+      await hold(file, res);
+    }));
   }
   async function shellAsset(req) {
     const hit = await held(req);
     if (hit) return hit;
     try {
       const res = await fetch(req);
-      if (res.ok) (await caches.open(ASSETS)).put(req, res.clone());
+      if (res.ok) hold(req, res.clone());
       return res;
     } catch { return offline(); }
   }
