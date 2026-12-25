@@ -504,8 +504,11 @@
   .story.free { transition: none; }
 
   /* The photograph on its own, as a print: white border, a real shadow, and
-     nothing else of the viewer left around it. */
-  .story.handoff { background: transparent; overflow: visible; }
+     nothing else of the viewer left around it. Its black goes at once and leaves
+     the fading to the scrim behind: a colour is faded by the page, frame by
+     frame, and the page is busy drawing a map just then. The print was small long
+     before the black was gone, and lay there between two bars of it. */
+  .story.handoff { background: transparent; overflow: visible; transition-property: transform; }
   .story.handoff > :not(.media):not(.placeholder) { opacity: 0; pointer-events: none; }
   .story.handoff .placeholder { border-radius: 0; box-shadow: 0 0 0 calc(7px / var(--ho-s)) #fff, 0 calc(10px / var(--ho-s)) calc(34px / var(--ho-s)) calc(5px / var(--ho-s)) rgba(12, 22, 34, 0.42); }
   .story.handoff .media { border-radius: 0; }

@@ -24,9 +24,12 @@ function standIn() {
       Object.assign(this, { el, opts: { ...opts }, zoom: opts.zoom, at: project(opts.center), heard: {}, overlays: new Set() });
       this.pane = document.createElement("div");
       this.pane.style.cssText = "position:absolute;left:50%;top:50%;width:0;height:0";
-      Object.assign(el.style, { overflow: "hidden", touchAction: "none", backgroundColor: opts.backgroundColor, backgroundImage: "linear-gradient(#8883 1px, transparent 1px), linear-gradient(90deg, #8883 1px, transparent 1px)", backgroundSize: "64px 64px" });
+      // The colour asked for lies on a sheet of Google's own, under the tiles.
+      this.ground = document.createElement("div");
+      Object.assign(this.ground.style, { position: "absolute", inset: "0", pointerEvents: "none", backgroundColor: opts.backgroundColor, backgroundImage: "linear-gradient(#8883 1px, transparent 1px), linear-gradient(90deg, #8883 1px, transparent 1px)", backgroundSize: "64px 64px" });
+      Object.assign(el.style, { overflow: "hidden", touchAction: "none" });
       if (getComputedStyle(el).position === "static") el.style.position = "relative";
-      el.append(this.pane);
+      el.append(this.ground, this.pane);
       this.from = this.at;
       el.addEventListener("click", () => this.moved || this.fire("click", {}));
       el.addEventListener("pointerdown", (e) => { this.held = { x: e.clientX, y: e.clientY }; this.moved = false; });
@@ -51,7 +54,7 @@ function standIn() {
       this.at = at;
       const w = world(this.zoom), x = (this.from.x - at.x) * w, y = (this.from.y - at.y) * w;
       this.pane.style.transform = `translate(${x}px, ${y}px)`;
-      this.el.style.backgroundPosition = `${x}px ${y}px`;
+      this.ground.style.backgroundPosition = `${x}px ${y}px`;
       this.rest();
     }
     place(at, zoom) {
@@ -65,7 +68,9 @@ function standIn() {
     getCenter() { const c = unproject(this.at); return new LatLng(c.lat, c.lng); }
     getZoom() { return this.zoom; }
     setZoom(z) { this.place(this.at, Math.max(0, Math.min(21, z))); }
-    setOptions(o) { Object.assign(this.opts, o); if (o.backgroundColor) this.el.style.backgroundColor = o.backgroundColor; }
+    // The background is the one thing Google takes when the map is made and never
+    // again. This one used to take it, and hid a night map lying on a white sheet.
+    setOptions({ backgroundColor, ...o }) { Object.assign(this.opts, o); }
     // Whole zoom levels, as a raster map does it.
     fitBounds(b, pad = 0) {
       const p = typeof pad === "number" ? { top: pad, right: pad, bottom: pad, left: pad } : { top: 0, right: 0, bottom: 0, left: 0, ...pad };

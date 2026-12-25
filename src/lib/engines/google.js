@@ -1,7 +1,7 @@
 // Google's streets and shop names, drawn in our colours. One of the two engines
 // TripMap can drive; the other is maplibre.js and answers to the same names.
 import { loadGoogleMaps, onAuthFailure, watchMapErrors } from "../gmaps.js";
-import { googleStyles, LAND, THREAD } from "../mapstyle.js";
+import { googleStyles, THREAD } from "../mapstyle.js";
 
 // Where the map has to look for `at` to land `lift` px below its middle.
 export function lifted(at, zoom, lift) {
@@ -26,7 +26,9 @@ export async function googleEngine({ container, config, night, onBare, onIdle, o
       // Our colours are inline styles, which only a raster map without a cloud
       // map id accepts. A deployment that sets one is asking for its own look.
       ...(config.googleMapsMapId ? { mapId: config.googleMapsMapId } : { renderingType: "RASTER", styles: googleStyles(night) }),
-      backgroundColor: night ? LAND.night : LAND.day,
+      // Google takes this once, and a device can go dark with the page open. So its
+      // sheet is glass: what shows until the tiles are in is the page's own colour.
+      backgroundColor: "transparent",
       disableDefaultUI: true,
       gestureHandling: "greedy",
       clickableIcons: true,      // Google's own place labels stay tappable: that IS the point of Google Maps

@@ -334,9 +334,20 @@ export async function google({ ok, start }) {
   await p.reload(".gpin"); await settled();
   ok("switched off, every line, distance and number goes with it", (await p.ask(() => window.__gmaps.lines.filter((l) => l.map && l.o.strokeOpacity === 0).length)) === 0 && !(await p.has(".leg")) && (await p.texts(".gpin .ring .n")).every((t) => t === ""));
 
+  // What lies under the tiles shows at every pan and zoom until the new ones are
+  // in: a light sheet there is a flash in the dark.
+  const under = (q) => q.ask(() => {
+    const { ground, el } = window.__gmaps.map, rgba = (e) => getComputedStyle(e).backgroundColor.match(/[\d.]+/g).map(Number);
+    const own = rgba(ground), [r, g, b] = own[3] === 0 ? rgba(el) : own;
+    return Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b);
+  });
+  const inked = () => JSON.stringify(window.__gmaps.map.opts.styles).includes("#13202f");
   const night = await w.visit("/", '.map[data-engine="google"] .gpin', { dark: true });
-  ok("after dark the map goes dark with the page", await night.ask(() => { const s = JSON.stringify(window.__gmaps.map.opts.styles); return window.__gmaps.map.opts.backgroundColor === "#13202f" && s.includes("#13202f"); }), await night.ask(() => window.__gmaps.map.opts.backgroundColor));
+  ok("after dark the map goes dark with the page", (await night.ask(inked)) && (await under(night)) < 60, `luma ${await under(night)} under the tiles`);
   await night.shot("4-night");
+  const day = await under(p); await p.front();
+  await p.page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);
+  ok("...and one that is already open turns with the device, down to what is under the tiles", day > 200 && (await p.until(inked)) && (await under(p)) < 60, `luma ${day}, then ${await under(p)}`);
 
   // Google unreachable: the same trip on the other map.
   const other = await w.context.newPage(); await other.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
@@ -351,25 +362,31 @@ export async function next({ ok, start }) {
   const w = await start({ google: true }), hops = await w.walked(), { moments } = await w.published();
   const crossing = async (p, from, to) => {
     await p.seen(".story.handoff"); await sleep(750);   // the print has stepped back, the map has arrived
-    return p.ask((a, b) => {
+    return p.ask(async (a, b) => {
+      await Promise.all(document.querySelector(".story").getAnimations().map((m) => m.finished.catch(() => {})));   // a busy machine is still at it
       const box = (s) => { const r = document.querySelector(s).getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom }; };
-      return { seen: document.querySelector(`${b} .ring`).classList.contains("seen"), said: [...document.querySelectorAll(".leg")].filter((e) => e.checkVisibility()).length, hash: location.hash, bars: document.querySelectorAll(".story .bars .bar").length, hint: document.querySelector(".story .hint").textContent.trim(), board: document.querySelector(".board").textContent.replace(/\s+/g, " ").trim(), print: box(".story"), sign: box(".board"), from: box(`${a} .ring`), to: box(`${b} .ring`), W: innerWidth, H: innerHeight, legs: document.querySelector(".map").dataset.legs };
+      return { seen: document.querySelector(`${b} .ring`).classList.contains("seen"), said: [...document.querySelectorAll(".leg")].filter((e) => e.checkVisibility()).length, hash: location.hash, bars: document.querySelectorAll(".story .bars .bar").length, hint: document.querySelector(".story .hint").textContent.trim(), board: document.querySelector(".board").textContent.replace(/\s+/g, " ").trim(), print: box(".story"), sign: box(".board"), from: box(`${a} .ring`), to: box(`${b} .ring`), W: innerWidth, H: innerHeight, legs: document.querySelector(".map").dataset.legs, walker: !!document.querySelector(".map .walker") };
     }, pinOf(moments, from), pinOf(moments, to));
   };
   const clearOf = (c) => { const top = Math.max(c.print.b, c.sign.b); return [c.from, c.to].every((r) => r.t >= top - 2 && r.b <= c.H && r.l >= 0 && r.r <= c.W); };
   for (const [name, size, step] of [["phone", {}, onward], ["desk", { w: 1440, h: 900, touch: false, dpr: 1 }, (p) => p.press(".story .turn.on")]]) {
     const p = await w.visit("/#m/m002", ".story .media", size); await sleep(700);
     const dark = await band(await p.page.screenshot(), [0.35, 0.6, 0.98, 0.95]);
+    // What has to fade out frame by frame waits for a page that is busy drawing a
+    // map; the print does not, and lay there between two black bars.
+    await p.ask(() => { const d = document.querySelector(".story"), look = () => { if (d.classList.contains("handoff")) window.__round = getComputedStyle(d).backgroundColor; else requestAnimationFrame(look); }; look(); });
     await step(p);
     const c = await crossing(p, "Chinatown", "Maxwell Food Centre");
     const png = await p.page.screenshot({ path: path.join(w.dir, "..", "shots", `next-${name}.png`) });
     ok(`${name}: past the last photo of one place comes the first of the next`, c.hash === "#m/m003" && c.bars === 1 && /^1 \/ 1/.test(c.hint), JSON.stringify([c.hash, c.bars, c.hint]));
     ok("...announced by a signboard: where to, and how far the walk was", c.board === `Next stop Maxwell Food Centre ${prettyDistance(hops[0].m)}`, c.board);
     ok("...the photo having stepped back to a print", c.print.b - c.print.t < c.H * 0.5 && c.print.t >= 0, JSON.stringify(c.print));
+    const round = await p.ask(() => window.__round);
+    ok("...with none of the viewer's black round it, from the first frame on", round === "rgba(0, 0, 0, 0)", round);
     const lit = await band(png, [0.35, 0.6, 0.98, 0.95]);
     ok("...and the map is there to be seen, not behind a black sheet", lit.luma > 150 && dark.luma < 120, `luma ${dark.luma} under the story, ${lit.luma} now`);
     ok("...with both ends of the walk on it, clear of the print and the board, and only that walk", clearOf(c) && c.legs === "1", JSON.stringify(c));
-    ok("...and somebody on their way along it", await p.has(".map .walker"));
+    ok("...and somebody on their way along it", c.walker);
     ok("the place ahead still wears a bright ring, and how far it is is said once", !c.seen && c.said === 0, JSON.stringify([c.seen, c.said]));
     ok("it passes on its own, and the story plays on", (await handedOver(p)) && !(await p.has(".walker")) && (await p.hash()) === "#m/m003" && await p.until(() => [...document.querySelectorAll(".story .fill")].some((f) => parseFloat(f.style.width) > 0)));
     await p.ask(() => localStorage.clear());   // the next one has not been here
@@ -380,7 +397,7 @@ export async function next({ ok, start }) {
   // over: a walk nobody took, which has no length and no line.
   const p = await w.visit("/#m/m009", ".story .media"); await sleep(500); await onward(p);
   const c = await crossing(p, "Gardens by the Bay", "East Coast Park");
-  ok("between two places nobody walked between, it claims no walk", c.board === "Next stop East Coast Park" && c.legs === "0" && !(await p.has(".walker")), c.board);
+  ok("between two places nobody walked between, it claims no walk", c.board === "Next stop East Coast Park" && c.legs === "0" && !c.walker, c.board);
   ok("...and still shows where both of them are", clearOf(c), JSON.stringify(c));
 }
 

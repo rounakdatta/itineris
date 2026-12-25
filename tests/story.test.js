@@ -136,16 +136,14 @@ describe("Story", () => {
     expect(d.querySelectorAll(".fill")[0].style.width).toBe("0%");        // no advancing before the photo is there
     await fireEvent.load(big);
     expect(big).toHaveClass("loaded"); expect(d.querySelector(".loading")).toBeNull();
-    await new Promise((r) => setTimeout(r, 160));
-    expect(parseFloat(d.querySelectorAll(".fill")[0].style.width)).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(parseFloat(d.querySelectorAll(".fill")[0].style.width)).toBeGreaterThan(0));
   });
   it("a photo that fails to load says so instead of going dark, and the story moves on", async () => {
     trip.openStory("a"); render(Story);
     const d = dialog();
     await fireEvent.error(d.querySelector("img.media"));
     expect(d).toHaveTextContent("Couldn't load this photo");
-    await new Promise((r) => setTimeout(r, 160));
-    expect(parseFloat(d.querySelectorAll(".fill")[0].style.width)).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(parseFloat(d.querySelectorAll(".fill")[0].style.width)).toBeGreaterThan(0));
   });
   it("prefers the 960px tier on a small screen", () => {
     trip.moments = trip.moments.map((m) => (m.id === "a" ? { ...m, media: { ...m.media, medium: "media/a-960.webp" } } : m));
