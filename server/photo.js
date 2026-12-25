@@ -42,7 +42,8 @@ async function readExif(exif) {
     offsetTimeOriginal: tags.OffsetTimeOriginal ?? tags[36881] ?? tags.OffsetTime ?? tags[36880] ?? null,
     lat: Number.isFinite(gps?.latitude) ? gps.latitude : null,
     lng: Number.isFinite(gps?.longitude) ? gps.longitude : null,
-    camera: [tags.Make, tags.Model].filter(Boolean).join(" ").trim() || null,
+    // A name, and nothing else keeps a file from making it a megabyte.
+    camera: [tags.Make, tags.Model].filter(Boolean).join(" ").trim().slice(0, 100) || null,
   };
 }
 

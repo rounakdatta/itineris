@@ -74,6 +74,11 @@ describe("what is opened at all", () => {
     expect(await readdir(dir)).toEqual([]);
   });
 
+  it("a camera has a name, and not a book", async () => {
+    const m = await add(await sharp({ create: { width: 80, height: 60, channels: 3, background: "#2a6" } }).withExif({ IFD0: { Make: "x".repeat(50_000) } }).webp().toBuffer(), "a.webp");
+    expect(m.camera).toBe("x".repeat(100));
+  });
+
   it("when and where it was taken is read whatever kind of photo it is, and does not travel on", async () => {
     const taken = sharp({ create: { width: 80, height: 60, channels: 3, background: "#2a6" } })
       .withExif({ IFD0: { Make: "Google", Model: "Pixel 10" }, IFD2: { DateTimeOriginal: "2026:03:14 08:40:12", OffsetTimeOriginal: "+08:00" }, IFD3: { GPSLatitudeRef: "N", GPSLatitude: "1/1 16/1 49/1", GPSLongitudeRef: "E", GPSLongitude: "103/1 50/1 41/1" } });
