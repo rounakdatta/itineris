@@ -3,6 +3,7 @@
 // in the private library AND in the public projections nginx would serve.
 import { spawn } from "node:child_process";
 import { createServer, request } from "node:http";
+import { connect } from "node:net";
 import { FIELD_MASK } from "../server/places.js";
 import { mkdtemp, readFile, writeFile, access, rm, mkdir, cp, readdir, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -810,6 +811,12 @@ try {
     ok("eight requests that hang do not make room for a ninth, nor stand in anybody else's way", ninth === 503 && others.every((r) => r.status === 200), `${ninth} ${others.map((r) => r.status)}`);
     for (const r of half) r.destroy();
     ok("...and are forgotten when they give up", !!(await until(async () => ((await cy.api("GET", "/creator/api/moments")).status === 200 ? true : null))));
+    // A phone that lost its line the moment it had spoken was gone before it was
+    // counted, and then counted for ever: a few of those, and it could send nothing
+    // more until the next restart.
+    const drop = (ms) => new Promise((done) => { const s = connect(+new URL(s10.BASE).port, "127.0.0.1", () => { s.write("POST /creator/api/upload HTTP/1.1\r\nhost: x\r\nremote-email: ada@example.com\r\ncontent-type: multipart/form-data; boundary=x\r\ncontent-length: 1000\r\n\r\n"); setTimeout(() => s.resetAndDestroy(), ms); }); s.on("error", () => {}).on("close", done); });
+    for (let i = 0; i < 20; i++) await Promise.all([0, 0, 0, 0, 1, 1].map(drop));
+    ok("...and so is a line that drops as soon as it has spoken", !!(await until(async () => ((await owner.send(shots[0])).status === 200 ? true : null))));
 
     const askedBefore = placesLog.length, last = [];
     for (let i = 0; i < 40; i++) last.push((await as10(i % 2 ? "bo@example.com" : "cy@example.com").api("GET", `/creator/api/places/search?q=cafe${i}`)).status);

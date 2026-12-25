@@ -244,10 +244,12 @@ function inTurn(key, fn) {
 // sends one after another, and one that is told to wait tries again by itself.
 const under = new Map();
 async function atMost(most, key, c, fn) {
-  const n = under.get(key) ?? 0;
+  const { outgoing } = c.env, n = under.get(key) ?? 0;
+  // Hung up already, and it says so only once: counted now, it would stay counted.
+  if (outgoing.closed) return c.body(null, 499);
   if (n >= most) throw Object.assign(new Error("The ones before it are still on their way."), { status: 503 });
   under.set(key, n + 1);
-  const { outgoing } = c.env, out = new Promise((r) => outgoing.once("close", r));
+  const out = new Promise((r) => outgoing.once("close", r));
   try { return await fn(); }
   finally {
     const late = setTimeout(() => outgoing.destroy(), 300e3);
