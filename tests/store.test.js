@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { MOST, Store } from "../server/store.js";
@@ -56,10 +56,57 @@ describe("two people on one server", () => {
   it("a guest's journal has an end, and the owner's has none", async () => {
     const many = (who, n, more) => store.library(who).updateGalleries(() => Array.from({ length: n }, (_, i) => made(`${who[0]}gallery${i}`, more)));
     await expect(many(bob, MOST.galleries + 1)).rejects.toMatchObject({ status: 413 });
-    await expect(many(bob, 2, { momentIds: Array.from({ length: MOST.placed / 2 + 1 }, (_, i) => `p${i}`) })).rejects.toMatchObject({ status: 413 });
     expect(await store.library(bob).galleries()).toEqual([]);
     await many(ada, MOST.galleries + 1);
     expect(await store.library(ada).galleries()).toHaveLength(MOST.galleries + 1);
+  });
+
+  // Every write publishes all of it again. Long captions in many galleries came to
+  // hundreds of megabytes, and everybody waited while they were written.
+  it("...counted in words, once for the journal and again for every gallery a photo is in", async () => {
+    const said = (who, caption) => store.library(who).updateMoments(() => [{ id: "x", t: "2026-03-14T08:40:00+08:00", caption, media: {} }]);
+    const put = (who, n) => store.library(who).updateGalleries(() => Array.from({ length: n }, (_, i) => made(`${who[0]}gallery${i}`, { momentIds: ["x"] })));
+    // A third of what fits, though it is a sixth as many letters.
+    const third = "é".repeat(MOST.words / 6);
+    await said(bob, third); await put(bob, 1);
+    await expect(put(bob, 2)).rejects.toMatchObject({ status: 413, message: "This journal is full: 8 MB of words is the most it holds." });
+    expect(await store.library(bob).galleries()).toHaveLength(1);
+    await expect(said(bob, third + third)).rejects.toMatchObject({ status: 413 });
+    // The owner's goes on, and anybody's that is over already can always say less.
+    await said(ada, third); await put(ada, 4);
+    await writeFile(path.join(dir, "users", bob, "galleries.json"), JSON.stringify(Array.from({ length: 5 }, (_, i) => made(`bgallery${i}`, { momentIds: ["x"] }))));
+    await put(bob, 4);
+    await expect(put(bob, 5)).rejects.toMatchObject({ status: 413 });
+  });
+
+  it("whatever is done for everybody is done for the owner first", async () => {
+    expect(await store.users()).toEqual([ada, bob]);
+    await writeFile(path.join(dir, "library", "instance.json"), JSON.stringify({ owner: bob }));
+    expect(await new Store(dir).users()).toEqual([bob, ada]);
+  });
+
+  it("the owner waits for one guest at most, however many are in line", async () => {
+    const order = [], write = (who, what) => store.library(who).updateMoments((ms) => { order.push(what); return ms; });
+    await Promise.all([...["b1", "b2", "b3", "b4"].map((x) => write(bob, x)), new Promise((r) => setTimeout(r)).then(() => write(ada, "ada"))]);
+    expect(order.indexOf("ada")).toBeLessThan(2);
+    expect(order.filter((x) => x !== "ada")).toEqual(["b1", "b2", "b3", "b4"]);
+  });
+
+  it("only what changed is written again, and what is not there is", async () => {
+    const file = (name) => path.join(dir, "data", "galleries", `${name}.json`), touched = async (name) => (await stat(file(name))).mtimeMs;
+    await store.library(ada).updateMoments(() => [{ id: "x", t: "2026-03-14T08:40:00+08:00", media: {} }]);
+    await store.library(ada).updateGalleries((gs) => [{ ...gs[0], momentIds: ["x"] }, made("adatoken5678")]);
+    for (const name of ["adatoken1234", "ada-eats", "adatoken5678"]) await utimes(file(name), 1, 1);
+    for (const s of [store, new Store(dir)]) {   // by who wrote them, and by one that finds them there
+      await s.library(ada).updateMoments((ms) => ms);
+      expect([await touched("adatoken1234"), await touched("adatoken5678")]).toEqual([1000, 1000]);
+    }
+    await store.library(ada).updateMoments((ms) => ms.map((m) => ({ ...m, place: "Maxwell" })));
+    expect(await touched("adatoken5678")).toBe(1000);
+    for (const name of ["adatoken1234", "ada-eats"]) expect(JSON.parse(await readFile(file(name), "utf8")).moments[0].place).toBe("Maxwell");
+    await rm(file("adatoken5678"));
+    await new Store(dir).init();
+    expect(await shown("adatoken5678")).toBe("adatoken5678");
   });
 
   it("the folder of somebody's photos says nothing about who they are, and stays the same", async () => {
@@ -76,7 +123,7 @@ describe("two people on one server", () => {
     const there = (rel) => access(path.join(dir, rel)).then(() => true, () => false);
     const said = async () => JSON.parse(await readFile(path.join(dir, "data", "galleries", "adatoken1234.json"), "utf8")).moments[0].media;
     await mkdir(path.join(dir, "media", ada), { recursive: true });
-    for (const f of ["x-1600.webp", "x-400.webp"]) await writeFile(path.join(dir, "media", ada, f), f);
+    for (const f of ["x-1600.webp", "x-400.webp", "deleted-1600.webp"]) await writeFile(path.join(dir, "media", ada, f), f);
     await store.library(ada).updateMoments(() => [{ id: "x", t: "2026-03-14T08:40:00+08:00", media: at(ada) }, { id: "seed", t: "2026-03-14T08:50:00+08:00", media: { src: "media/seed.svg" } }]);
     await store.library(ada).updateGalleries((gs) => gs.map((g) => ({ ...g, momentIds: ["x"] })));
     expect((await said()).src).toContain(ada);
@@ -88,6 +135,7 @@ describe("two people on one server", () => {
     expect(x.media).toEqual(at(shelf)); expect(seed.media).toEqual({ src: "media/seed.svg" });
     expect(await said()).toMatchObject({ src: at(shelf).src, thumb: at(shelf).thumb });
     for (const folder of [ada, shelf]) expect(await there(at(folder).src)).toBe(true);
+    expect(await readdir(path.join(dir, "media", shelf))).toEqual(["x-1600.webp", "x-400.webp"]);   // what is gone does not come along
 
     await leave();
     expect([await there(at(ada).src), await there(at(shelf).src)]).toEqual([false, true]);

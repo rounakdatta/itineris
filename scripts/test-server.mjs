@@ -11,6 +11,7 @@ import sharp from "sharp";
 import { fakeJpeg as jpeg } from "./lib/fakejpeg.mjs";
 import { uidFor } from "../server/auth.js";
 import { execFileSync } from "node:child_process";
+import { crc32 } from "node:zlib";
 
 const WHO = "tester@example.com";
 // One person's journal is a directory named after them; the pre-0.21 layout is
@@ -348,7 +349,7 @@ try {
           await pose("list.mp4", `ffconcat version 1.0\nfile ${path.basename(vid.media.original)}\n`),
           await pose("list.m3u8", `#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n${path.join(d1, vid.media.original)}\n#EXT-X-ENDLIST\n`),
         ];
-        ok("a list of other files posing as a video is refused, and nothing it names is opened", posing.every((r) => r.status === 422 && !r.body.created.length && /whitelist/.test(r.body.errors[0].error)), JSON.stringify(posing.map((r) => [r.status, r.body.created?.length, r.body.errors?.[0]?.error?.slice(0, 90)])));
+        ok("a list of other files posing as a video is refused, and nothing it names is opened", posing.every((r) => r.status === 422 && !r.body.created.length && /whitelist|Not detecting m3u8/.test(r.body.errors[0].error)), JSON.stringify(posing.map((r) => [r.status, r.body.created?.length, r.body.errors?.[0]?.error?.slice(0, 90)])));
         ok("...and leaves nothing behind", (await readdir(path.join(d1, path.dirname(vid.media.original)))).length === seen);
         await s1.api("PATCH", `/creator/api/galleries/${gid}`, { add: [vid.id] });
         const pubV = (await readJson(path.join(d1, "data", "galleries", `${gid}.json`))).moments.find((m) => m.id === vid.id);
@@ -369,6 +370,15 @@ try {
         const [cut] = (await s1.upload([["long.mkv", await readFile(long)]])).body.created;
         const lasts = +JSON.parse(execFileSync("ffprobe", ["-v", "error", "-print_format", "json", "-show_format", path.join(d1, cut.media.src)]).toString()).format.duration;
         ok("a video that does not say how long it is stops at the limit all the same", cut.media.duration === null && lasts > 4 && lasts < 6, `${lasts} s`);
+        // A clip of one frame that says it has sixty million: a list longer than all
+        // the memory there is.
+        const one1 = path.join(root, "one.mp4");
+        execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "color=s=64x48:r=1:d=1", "-frames:v", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", one1], { stdio: "ignore" });
+        const says = await readFile(one1), table = (k) => says.indexOf(k) + 8;
+        for (const at of [table("stts") + 4, table("stsc") + 8, table("stsz") + 4]) says.writeUInt32BE(60e6, at);
+        says.writeUInt32BE(1, table("stsz"));
+        const listed = await pose("one.mp4", says);
+        ok("a video that asks for more memory than there is does not open, and that is all", listed.status === 422 && !listed.body.created.length && s1.server.exitCode === null && (await fetch(`${s1.BASE}/creator/healthz`)).status === 200, JSON.stringify(listed.body).slice(0, 300));
         // One from before 0.27, for the restart further down.
         await writeFile(path.join(d1, cut.media.src), await readFile(clip));
         told = path.join(d1, cut.media.src);
@@ -466,6 +476,9 @@ try {
     const shown = (await Promise.all((await readdir(path.join(d1, "data", "galleries"))).map((f) => readFile(path.join(d1, "data", "galleries", f), "utf8")))).join("");
     ok("a photo from before has an address that is no clue to whose it is", now !== "" && !JSON.stringify(ms).includes(hers) && shown.includes(`media/${shelf}/`) && !shown.includes(hers), now);
     ok("...and the one it had still answers, for whoever has the gallery open", (await answers(now)) === 200 && (await answers(now.replace(shelf, MINE))) === 200);
+    const last = photos(ms).findLast((m) => m.media.src.startsWith(`media/${shelf}/`));
+    await s4.api("DELETE", `/creator/api/moments/${last.id}`);
+    ok("...unless it is deleted: then neither does", last.media.src !== now && (await answers(last.media.src)) === 404 && (await answers(last.media.src.replace(shelf, MINE))) === 404);
     const said = await until(async () => (s4.log().includes(`backfilled 960px copies for ${nPhotos} photos`) ? true : null));
     ok("server said so", !!said, s4.log().trim().split("\n").pop());
     if (told) {
@@ -743,7 +756,7 @@ try {
   // Anybody may sign in, and the machine is somebody's. The first to sign in is
   // the owner, and what follows is for everybody after them.
   const d10 = path.join(root, "guests");
-  const s10 = await startServer({ port: 4337, dataDir: d10, seedDir: "", env: { ...PLACES_ENV, ITINERIS_JOURNAL_GB: "0.00001", ITINERIS_KEEP_FREE_GB: "0" } });
+  const s10 = await startServer({ port: 4337, dataDir: d10, seedDir: "", env: { ...PLACES_ENV, ITINERIS_JOURNAL_GB: "0.00001", ITINERIS_KEEP_FREE_GB: "0", ITINERIS_GUEST_LOOKUPS: "30" } });
   const as10 = (email, base = s10.BASE) => ({
     api: async (method, p, body) => j(await fetch(`${base}${p}`, { method, headers: { "remote-email": email, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) })),
     send: async (...bufs) => { const fd = new FormData(); bufs.forEach((b, i) => fd.append("files", new Blob([b], { type: "image/jpeg" }), `${i}.jpg`)); return j(await fetch(`${base}/creator/api/upload`, { method: "POST", headers: { "remote-email": email }, body: fd })); },
@@ -766,6 +779,16 @@ try {
     floods.push(await pour("{}"));
     ok("nobody can send two megabytes of words, whether they say so or not", [413, "hung up"].includes(floods[0]) && [413, "hung up"].includes(floods[1]) && floods[2] === 404, floods.join());
 
+    // A photo is one word, and that word was given a megabyte.
+    ok("...nor two thousand letters to somebody who counts looks", (await pour(`{"moment":"${"x".repeat(2000)}"}`)) === 413);
+
+    // Three kilobytes that say they are a picture of 256 megapixels, all of it
+    // needed at once. The whole server went down with it.
+    const huge = await sharp({ create: { width: 80, height: 60, channels: 3, background: "#2a6" } }).png({ progressive: true }).toBuffer();
+    huge.writeUInt32BE(16000, 16); huge.writeUInt32BE(16000, 20); huge.writeUInt32BE(crc32(huge.subarray(12, 29)), 29);
+    const di = as10("di@example.com"), opened = await di.send(huge);
+    ok("a picture that asks for more memory than there is does not open, and that is all", opened.status === 422 && opened.body.errors[0].error === "this is too large to open here" && s10.server.exitCode === null && (await di.send(shots[0])).status === 200, JSON.stringify(opened.body));
+
     const id = stays.body.created[0].id;
     const tagged = await guest.api("PATCH", `/creator/api/moments/${id}`, { tags: Array.from({ length: 500 }, (_, i) => `tag ${i}`) });
     ok("a photo has as many tags as anybody can read", tagged.body.tags.length === 30, String(tagged.body.tags.length));
@@ -780,11 +803,36 @@ try {
     for (const r of slow) r.destroy();
     ok("...and leave nothing behind when they give up", !!(await until(async () => ((await cy.send(shots[0])).status === 200 && (await readdir(path.join(d10, "incoming"))).length === 0 ? true : null))));
 
+    // The same with words that never end: nine of them, and one is told so.
+    const half = Array.from({ length: 9 }, () => { const r = request(`${s10.BASE}/creator/api/galleries`, { method: "POST", headers: { "remote-email": "cy@example.com", "content-type": "application/json", "content-length": "1000" } }); r.on("error", () => {}); r.write('{"title":'); return r; });
+    const ninth = await Promise.race([new Promise((r) => setTimeout(r, 8000, "nobody is")), ...half.map((r) => new Promise((done) => r.on("response", (x) => done(x.statusCode))))]);
+    const others = await Promise.all([owner, guest].map((x) => x.api("GET", "/creator/api/moments")));
+    ok("eight requests that hang do not make room for a ninth, nor stand in anybody else's way", ninth === 503 && others.every((r) => r.status === 200), `${ninth} ${others.map((r) => r.status)}`);
+    for (const r of half) r.destroy();
+    ok("...and are forgotten when they give up", !!(await until(async () => ((await cy.api("GET", "/creator/api/moments")).status === 200 ? true : null))));
+
     const askedBefore = placesLog.length, last = [];
-    for (let i = 0; i < 205; i++) last.push((await guest.api("GET", `/creator/api/places/search?q=cafe${i}`)).status);
-    ok("a guest has so many lookups a day, and no more reach Google", last.filter((x) => x === 200).length <= 200 && last.at(-1) === 429 && placesLog.length - askedBefore <= 200, `${placesLog.length - askedBefore} asked, ${last.at(-1)}`);
+    for (let i = 0; i < 40; i++) last.push((await as10(i % 2 ? "bo@example.com" : "cy@example.com").api("GET", `/creator/api/places/search?q=cafe${i}`)).status);
+    for (let i = 0; i < 9; i++) last.push((await as10("di@example.com").api("GET", `/creator/api/places/search?q=tea${i}`)).status);
+    ok("guests have so many lookups a day, one of them half of that, and no more reach Google", last.filter((x) => x === 200).length === 30 && last.slice(30).every((x) => x === 429) && placesLog.length - askedBefore === 30, `${placesLog.length - askedBefore} asked, ${last.join()}`);
     ok("...while the owner goes on looking", (await owner.api("GET", "/creator/api/places/search?q=cafe")).status === 200);
   } finally { s10.server.kill(); }
+  // One guest whose journal was cut short, and another's that is as thick as they
+  // come, read by everything they have at once.
+  const book = (email) => path.join(d10, "users", uidFor(email), "moments.json");
+  await writeFile(book("cy@example.com"), "");
+  const thick = Array.from({ length: 390 }, (_, i) => ({ id: `pthick${i}`, t: "2026-03-14T08:40:00+08:00", place: "", tags: [], media: { type: "photo", src: `media/x/${i}.webp`, w: 3, h: 4 }, caption: "long", captions: Array.from({ length: 5 }, () => ({ text: "é".repeat(2000) })) }));
+  await writeFile(book("di@example.com"), JSON.stringify(thick));
+  const s13 = await startServer({ port: 4340, dataDir: d10, seedDir: "", env: { ITINERIS_JOURNAL_GB: "0", ITINERIS_KEEP_FREE_GB: "0" } });
+  try {
+    const [owner, cy, di] = ["ada", "cy", "di"].map((n) => as10(`${n}@example.com`, s13.BASE));
+    ok("a journal that cannot be read is one person's trouble, and the server starts", (await owner.api("GET", "/creator/api/moments")).status === 200 && (await cy.api("GET", "/creator/api/moments")).status === 500, s13.log().slice(0, 300));
+    const all = Array.from({ length: 60 }, () => di.api("GET", "/creator/api/library").then((r) => r.status));
+    const t0 = Date.now(), save = await owner.api("POST", "/creator/api/galleries", { title: "Meanwhile" }), took = Date.now() - t0, said = await Promise.all(all);
+    ok("of sixty readings at once of the thickest journal there is, most are told to wait", said.every((x) => [200, 503].includes(x)) && said.filter((x) => x === 200).length >= 8 && said.filter((x) => x === 503).length >= 30, said.join());
+    ok("...while the owner goes on writing", save.status === 201 && took < 5000, `${save.status} in ${took} ms`);
+  } finally { s13.server.kill(); }
+  await rm(path.dirname(book("cy@example.com")), { recursive: true });
   // The same volume, on a disk that is as good as full.
   const s11 = await startServer({ port: 4338, dataDir: d10, seedDir: "", env: { ITINERIS_KEEP_FREE_GB: "1000000" } });
   try {

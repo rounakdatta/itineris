@@ -53,7 +53,9 @@ both. The redirect URI to register is `<your site>/creator/auth/callback`.
 
 Anyone with a Google account may sign in; `ITINERIS_CREATOR_EMAILS` keeps it to
 a few. The first to sign in is the owner. Everybody after that is a guest, whose
-journal holds 5 GB (`ITINERIS_JOURNAL_GB`), 5,000 photos and 200 galleries.
+journal holds 5 GB (`ITINERIS_JOURNAL_GB`), 5,000 photos, 100 galleries and 8 MB
+of words. Between them they may have Google asked about a thousand places a day
+(`ITINERIS_GUEST_LOOKUPS`), which has to stay below what the key allows.
 Nobody adds anything while less than 2 GB of the disk is free
 (`ITINERIS_KEEP_FREE_GB`), and guests stop one journal's worth before that. In
 either, 0 is no limit.

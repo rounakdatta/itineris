@@ -1,10 +1,19 @@
 // @vitest-environment node
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { Writable } from "node:stream";
 import { noRoom, receive } from "../server/receive.js";
 import { idOf } from "../server/ingest.js";
+
+// A disk that takes the name of a file and then nothing of what is in it.
+const disk = vi.hoisted(() => ({ fails: null }));
+vi.mock("node:fs", async (real) => {
+  const fs = await real();
+  const no = () => new Writable({ write(_chunk, _encoding, done) { done(Object.assign(new Error(`${disk.fails}: write`), { code: disk.fails, syscall: "write" })); } });
+  return { ...fs, createWriteStream: (...a) => (disk.fails ? no() : fs.createWriteStream(...a)) };
+});
 
 let dir;
 beforeEach(async () => { dir = await mkdtemp(path.join(os.tmpdir(), "itineris-receive-")); });
@@ -73,4 +82,15 @@ it("whether there is room is asked again on the way, and when it runs out nothin
 it("the words that come with a photo are not a way to fill the memory", async () => {
   const got = await receive(form([], Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`word${i}`, "x".repeat(300_000)]))), dir, { max: 20e6 });
   expect(Object.values(got.fields).join("").length).toBeLessThan(1.5e6);
+});
+
+// It was one part of the form that failed, and everything behind it waited for that
+// part for ever: whoever sent it never heard, and could soon send nothing more.
+it("a disk that fails halfway is answered, and is not the fault of who sent it", async () => {
+  for (const [code, said] of [["ENOSPC", { status: 507 }], ["EIO", { code: "EIO" }]]) {
+    disk.fails = code;
+    await expect(receive(form([["a.jpg", bytes(900_000)], ["b.jpg", bytes(10)]]), dir, { max: MAX }), code).rejects.toMatchObject(said);
+    disk.fails = null;
+    expect(await readdir(dir)).toEqual([]);
+  }
 });

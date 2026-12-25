@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { crc32 } from "node:zlib";
 import sharp from "sharp";
 
 const [SITE, CREATOR] = process.argv.slice(2);
@@ -23,7 +24,7 @@ const up = async (url) => { for (let i = 0; i < 60; i++) { try { if ((await fetc
 
 const site = "http://127.0.0.1:8180", creator = "http://127.0.0.1:8181/creator";
 try {
-  start("itineris-creator", 8181, CREATOR, "-v", `${volume}:/srv/itineris`);
+  start("itineris-creator", 8181, CREATOR, "-v", `${volume}:/srv/itineris`, "--memory", "2g", "--memory-swap", "2g");
   ok("the creator starts", await up(`${creator}/healthz`));
   start("itineris-site", 8180, SITE, "-v", `${volume}/data:/usr/share/nginx/html/data:ro`, "-v", `${volume}/media:/usr/share/nginx/html/media:ro`);
   ok("the site starts", await up(`${site}/healthz`));
@@ -39,6 +40,10 @@ try {
   ok("its sharp takes a photo", photo.created?.[0]?.media.w === 1200, JSON.stringify(photo.errors));
   const svg = await send("a.jpg", "image/jpeg", Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>'));
   ok("...and not a drawing that calls itself one", svg.status === 422, JSON.stringify(svg.errors));
+  const huge = await sharp({ create: { width: 80, height: 60, channels: 3, background: "#2a6" } }).png({ progressive: true }).toBuffer();
+  huge.writeUInt32BE(16000, 16); huge.writeUInt32BE(16000, 20); huge.writeUInt32BE(crc32(huge.subarray(12, 29)), 29);
+  const big = await send("a.png", "image/png", huge);
+  ok("...nor one that asks for more memory than it may have", big.status === 422 && /too large to open/.test(big.errors[0].error), JSON.stringify(big.errors));
   docker("exec", "itineris-creator", "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=1:size=320x240:rate=10", "-pix_fmt", "yuv420p", "/tmp/clip.mp4");
   const clip = await send("clip.mp4", "video/mp4", docker("exec", "itineris-creator", "cat", "/tmp/clip.mp4"));
   ok("its ffmpeg takes a video", clip.created?.[0]?.media.type === "video", JSON.stringify(clip.errors));

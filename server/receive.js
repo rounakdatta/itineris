@@ -32,9 +32,10 @@ export async function receive(request, dir, { max, room = () => {} }) {
   form.on("file", (_field, stream, name, _encoding, type) => {
     const file = { path: path.join(here, String(files.length)), name: name ?? "", type, id: null }, hash = createHash("sha256");
     const save = pipeline(stream, async function* (chunks) { for await (const c of chunks) { hash.update(c); yield c; } }, createWriteStream(file.path)).then(() => { file.id = idFrom(hash); });
-    // Told below, once, whatever went wrong first. Untold, a part that is cut
-    // off would end the process.
-    save.catch(() => {}); stream.on("error", () => {});
+    // Told below, once, whatever went wrong first. A disk that will not take it
+    // ends the rest as well: nobody reads on, and the form would wait for ever
+    // for the room to go on.
+    save.catch((e) => form.destroy(e)); stream.on("error", () => {});
     files.push(file); streams.push(stream); saved.push(save);
   });
   try {
@@ -54,7 +55,10 @@ export async function receive(request, dir, { max, room = () => {} }) {
     for (const s of streams) s.destroy(e);
     await Promise.allSettled(saved);
     await done();
-    throw e.status ? e : e.code === "ENOSPC" ? noRoom() : no("The upload did not arrive whole.", 400);
+    if (e.code === "ENOSPC") throw noRoom();
+    // Ours to answer for, and worth another try later.
+    if (e.status || ["open", "write"].includes(e.syscall)) throw e;
+    throw no("The upload did not arrive whole.", 400);
   }
   return { fields, files, done };
 }

@@ -1,5 +1,5 @@
 import { readFile, writeFile, rename, mkdir, cp, link, unlink, access, readdir, rm, stat } from "node:fs/promises";
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import path from "node:path";
 import { countView, visitorKey, dayOf, newSalt } from "./views.js";
 import { stopsOf, walkKey } from "./route.js";
@@ -49,7 +49,9 @@ async function replaceFile(p, bytes) {
   await writeFile(tmp, bytes);
   await rename(tmp, p);
 }
-const atomicWrite = (p, data) => replaceFile(p, JSON.stringify(data, null, 2) + "\n");
+const text = (data) => JSON.stringify(data, null, 2) + "\n";
+const atomicWrite = (p, data) => replaceFile(p, text(data));
+const sumOf = (bytes) => createHash("sha1").update(bytes).digest("base64");
 const gone = (p) => unlink(p).catch(() => {});
 const byT = (a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0);
 
@@ -78,9 +80,18 @@ const FRONT = "_home";
 // The most a guest's journal holds, which is anybody's but the owner's: sign-in
 // is open to everyone. No trip comes near it, and past it one person slows the
 // server down for all the others, because every write publishes all of their
-// galleries again and everybody else's waits for that.
-export const MOST = { photos: 5000, galleries: 200, placed: 20_000 };
+// galleries again and everybody else's waits for that. `words` is all of what is
+// written about their photos, in bytes: once for the journal, and once more for
+// every gallery a photo is in.
+export const MOST = { photos: 5000, galleries: 100, words: 8e6 };
 export const full = (what) => Object.assign(new Error(`This journal is full: ${what} is the most it holds.`), { status: 413 });
+export function wordsIn(moments, galleries) {
+  const about = new Map(moments.map((m) => [m.id, Buffer.byteLength(JSON.stringify(m))]));
+  let n = 0;
+  for (const size of about.values()) n += size;
+  for (const g of galleries) for (const id of g.momentIds ?? []) n += about.get(id) ?? 0;
+  return n;
+}
 
 // The public shape of a moment. Whitelist, never blacklist: a new private field
 // on the library record must be added here on purpose before it can leak.
@@ -161,7 +172,7 @@ export class Library {
   // rematerialisation, so the public files always reflect the library and
   // never interleave -- with other writes of this person's OR anyone else's.
   #run(fn) {
-    return this.store.serialize(async () => {
+    return this.store.serializeFor(this.uid, async () => {
       // Housekeeping can start on the old library and still be at it when
       // somebody signs in and it becomes theirs. Written now, it would be back.
       if (this.uid === LEGACY && !(await exists(this.paths.moments))) return [];
@@ -173,9 +184,17 @@ export class Library {
       return r;
     });
   }
+  // Never less than it holds already, so there is always a way back down.
+  async #fits(had, next) {
+    if (!(await this.store.isGuest(this.uid))) return;
+    if (next.galleries.length > Math.max(MOST.galleries, had.galleries.length)) throw full(`${MOST.galleries} galleries`);
+    const words = wordsIn(next.moments, next.galleries);
+    if (words > MOST.words && words > wordsIn(had.moments, had.galleries)) throw full(`${MOST.words / 1e6} MB of words`);
+  }
   updateMoments(fn) {
     return this.#run(async () => {
-      const next = await fn(await this.moments());
+      const had = await this.moments(), next = await fn(had), galleries = await this.galleries();
+      await this.#fits({ moments: had, galleries }, { moments: next, galleries });
       next.sort(byT);
       await atomicWrite(this.paths.moments, next);
       return next;
@@ -183,12 +202,8 @@ export class Library {
   }
   updateGalleries(fn) {
     return this.#run(async () => {
-      const had = await this.galleries(), next = await fn(had);
-      const placed = (gs) => gs.reduce((n, g) => n + (g.momentIds?.length ?? 0), 0);
-      if (await this.store.isGuest(this.uid)) {
-        if (next.length > Math.max(MOST.galleries, had.length)) throw full(`${MOST.galleries} galleries`);
-        if (placed(next) > Math.max(MOST.placed, placed(had))) throw full(`${MOST.placed} photos over all its galleries`);
-      }
+      const had = await this.galleries(), next = await fn(had), moments = await this.moments();
+      await this.#fits({ moments, galleries: had }, { moments, galleries: next });
       await atomicWrite(this.paths.galleries, next);
       return next;
     });
@@ -201,7 +216,7 @@ export class Store {
   constructor(dataDir, { cards = null } = {}) {
     this.dir = dataDir;
     this.cards = cards?.((...drawn) => this.#hang(...drawn)) ?? null;
-    this.told = new Map();   // name -> the preview last written for it
+    this.told = new Map();   // public file -> the sum of what it says
     this.paths = {
       users: path.join(dataDir, "users"),
       owners: path.join(dataDir, "library", "owners.json"),
@@ -220,7 +235,8 @@ export class Store {
       legacyMoments: path.join(dataDir, "data", "moments.json"),
       legacyTracks: path.join(dataDir, "data", "tracks.json"),
     };
-    this.queue = Promise.resolve();
+    this.queue = this.guests = Promise.resolve();
+    this.owner = null;
   }
 
   // One writer at a time across every library on the volume.
@@ -229,11 +245,22 @@ export class Store {
     this.queue = run.catch(() => {});
     return run;
   }
+  // ...and guests line up among themselves before that, so that the owner never
+  // waits for more than one of them.
+  serializeFor(uid, fn) {
+    if (uid === LEGACY || uid === this.owner) return this.serialize(fn);
+    const run = this.guests.then(() => this.serialize(fn));
+    this.guests = run.catch(() => {});
+    return run;
+  }
 
   // Returns how the volume was brought up: existing | migrated | seeded | empty.
-  async init(seedDir) {
+  async open(seedDir) {
     for (const d of ["library", "users", "data/galleries", "data/previews", "media", "originals"]) await mkdir(path.join(this.dir, d), { recursive: true });
-    const how = await this.#bring(seedDir);
+    return this.#bring(seedDir);
+  }
+  async init(seedDir) {
+    const how = await this.open(seedDir);
     await this.reconcile();
     return how;
   }
@@ -268,9 +295,10 @@ export class Store {
     await unlink(this.paths.legacyTracks).catch(() => {});
   }
 
+  // The owner first, in whatever is done for one after another.
   async users() {
-    const names = await readdir(this.paths.users).catch(() => []);
-    return names.filter((n) => UID_RE.test(n));
+    const names = await readdir(this.paths.users).catch(() => []), owner = await this.ownerUid().catch(() => null);
+    return names.filter((n) => UID_RE.test(n)).sort((a, b) => (b === owner) - (a === owner));
   }
   library(uid) { return new Library(this, uid); }
   // Present only until the first sign-in adopts it.
@@ -366,7 +394,7 @@ export class Store {
   // Whose home gallery "/" shows. The first person to sign in; after that it
   // does not move, so somebody else making their own journal cannot take over
   // the front page.
-  async ownerUid() { return (await this.#instance()).owner ?? null; }
+  async ownerUid() { return (this.owner ??= (await this.#instance()).owner ?? null); }
   async isGuest(uid) { return uid !== LEGACY && uid !== (await this.ownerUid()); }
   async ownerOf(token) { return (await this.#owners())[token] ?? null; }
 
@@ -381,14 +409,18 @@ export class Store {
   // Photos from when it was, moved there. They are at both addresses until the
   // library and every gallery say the new one, and then until what this returns
   // is called. Cut short, it is done again at the next start. Null: none to move.
+  // Only what the library still speaks of: one that was deleted stays deleted.
   async rehouse(uid) {
     const from = `media/${uid}`, to = `media/${await this.shelf(uid)}`;
-    const files = await readdir(path.join(this.dir, from)).catch(() => []);
-    if (!files.length) return null;
+    if (!(await exists(path.join(this.dir, from)))) return null;
     await mkdir(path.join(this.dir, to), { recursive: true });
-    for (const f of files) await link(path.join(this.dir, from, f), path.join(this.dir, to, f)).catch((e) => { if (e.code !== "EEXIST") throw e; });
-    const moved = (v) => (typeof v === "string" && v.startsWith(`${from}/`) ? to + v.slice(from.length) : v);
-    await this.library(uid).updateMoments((ms) => ms.map((m) => ({ ...m, media: Object.fromEntries(Object.entries(m.media ?? {}).map(([k, v]) => [k, moved(v)])) })));
+    const old = (v) => typeof v === "string" && v.startsWith(`${from}/`), moved = (v) => to + v.slice(from.length);
+    await this.library(uid).updateMoments(async (ms) => {
+      for (const v of ms.flatMap((m) => Object.values(m.media ?? {})).filter(old)) {
+        await link(path.join(this.dir, v), path.join(this.dir, moved(v))).catch((e) => { if (!["EEXIST", "ENOENT"].includes(e.code)) throw e; });
+      }
+      return ms.map((m) => ({ ...m, media: Object.fromEntries(Object.entries(m.media ?? {}).map(([k, v]) => [k, old(v) ? moved(v) : v])) }));
+    });
     return () => rm(path.join(this.dir, from), { recursive: true, force: true });
   }
   // What somebody's photos take up, those they have deleted included: the
@@ -405,9 +437,10 @@ export class Store {
   // first -- on a deployment that has been running, that is the person whose
   // photos they already are.
   async adopt(uid, email) {
-    return this.serialize(async () => {
+    return this.serializeFor(uid, async () => {
       const inst = await this.#instance();
       if (!inst.owner) await atomicWrite(this.paths.instance, { ...inst, owner: uid, ownerEmail: email ?? null, since: new Date().toISOString() });
+      this.owner = inst.owner ?? uid;
       const lib = this.library(uid);
       const legacy = await exists(this.paths.legacyMomentsV1);
       const mine = await exists(lib.paths.moments);
@@ -434,24 +467,26 @@ export class Store {
   // no routing; beside each copy is what a chat is told about that address.
   async #publish(projection, { slug = null, front = false, card = null } = {}) {
     const about = (at) => previewHtml(projection, { path: at, card: card && `data/previews/${card.file}` });
+    const all = text(projection), page = about(slug ? `/${slug}` : `/g/${projection.id}`);
     for (const name of [projection.id, slug].filter(Boolean)) {
-      await atomicWrite(path.join(this.paths.pubGalleries, `${name}.json`), projection);
-      await this.#tell(name, about(slug ? `/${slug}` : `/g/${projection.id}`));
+      const [json, html] = this.#at(name);
+      await this.#tell(json, all);
+      await this.#tell(html, page);
     }
-    if (front) await this.#tell(FRONT, about("/"));
+    if (front) await this.#tell(this.#at(FRONT)[1], about("/"));
   }
-  // Every write publishes every gallery, and hardly any change what a link says
-  // about itself, so only the ones that do are written again.
-  async #tell(name, html) {
-    if (this.told.get(name) === html) return;
-    await replaceFile(path.join(this.paths.previews, `${name}.html`), html);
-    this.told.set(name, html);
+  #at(name) { return [path.join(this.paths.pubGalleries, `${name}.json`), path.join(this.paths.previews, `${name}.html`)]; }
+  // Every write publishes every gallery, and hardly any of them changes, so only
+  // the ones that do are written again. Four hundred files took seconds, and
+  // whoever came next waited for them.
+  async #tell(file, says) {
+    const sum = sumOf(says);
+    if ((this.told.get(file) ?? sumOf(await readFile(file).catch(() => ""))) !== sum) await replaceFile(file, says);
+    this.told.set(file, sum);
   }
   // ...and one name that stops answering.
   async #retire(name) {
-    this.told.delete(name);
-    await gone(path.join(this.paths.pubGalleries, `${name}.json`));
-    await gone(path.join(this.paths.previews, `${name}.html`));
+    for (const file of this.#at(name)) { this.told.delete(file); await gone(file); }
   }
 
   // --- the picture on a shared link -------------------------------------------
@@ -548,7 +583,7 @@ export class Store {
       if (home) await atomicWrite(this.paths.home, { gallery: home.id });
       else if (front) { await gone(this.paths.home); await this.#retire(FRONT); }
     };
-    return locked ? run() : this.serialize(run);
+    return locked ? run() : this.serializeFor(uid, run);
   }
 
   // Boot-time tidy: publish what every library says, and drop public files for

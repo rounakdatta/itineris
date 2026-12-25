@@ -102,16 +102,20 @@ admin:
   # disk left: keep more than that free.
   journalGb: 5
   keepFreeGb: 2
-  # An upload goes to the disk as it arrives. What takes memory is opening it:
-  # one photo and one video at a time for the owner, and one of each for
-  # everybody else. The largest that are let in (server/ingest.js) take about
-  # 400 MB each, so the limit sits far above the request.
+  # How many times a day guests may have Google asked about a place or a walk, all
+  # of them together; any one of them half of that. Keep it below what the key may
+  # ask in a day, and the owner is never left without. 0 is none at all.
+  guestLookups: 1000
+  # An upload goes to the disk as it arrives. What takes memory is opening it, and
+  # a process of its own does that (server/apart.js), which is stopped at 600 MB:
+  # one photo and one video at a time for the owner, and one of each for everybody
+  # else. Hardly any file comes near that, so the limit sits far above the request.
   resources:
     requests:
       cpu: 50m
       memory: 128Mi
     limits:
-      memory: 1536Mi
+      memory: 2Gi
 
 # Pod-level. The site's image runs as 101:101, and the admin image deliberately
 # uses the same uid so both own what the other writes on the shared volume.

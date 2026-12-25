@@ -5,6 +5,11 @@ import path from "node:path";
 import sharp from "sharp";
 import { CARD } from "./preview.js";
 
+// It only ever opens what this server made itself; what somebody sent is opened
+// elsewhere (see apart.js). One thread, and nothing kept.
+sharp.concurrency(1);
+sharp.cache(false);
+
 const PAPER = "#fdfcf9";   // --paper in src/theme.css
 
 export async function drawCard({ tiles }, dataDir) {

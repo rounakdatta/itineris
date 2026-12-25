@@ -46,6 +46,8 @@ spec:
               value: {{ .Values.admin.journalGb | quote }}
             - name: ITINERIS_KEEP_FREE_GB
               value: {{ .Values.admin.keepFreeGb | quote }}
+            - name: ITINERIS_GUEST_LOOKUPS
+              value: {{ .Values.admin.guestLookups | quote }}
             {{- if .Values.admin.allowedEmails }}
             # An optional guest list. Empty (the default) is the point of the
             # product: anyone with a Google account can make their own journal.

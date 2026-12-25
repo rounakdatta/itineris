@@ -6,7 +6,7 @@ import { bodyLimit } from "hono/body-limit";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
-import { Store, token, TOKEN_RE, hopsOf, MOST, full } from "./store.js";
+import { Store, token, TOKEN_RE, hopsOf, MOST, full, wordsIn } from "./store.js";
 import { receive, noRoom } from "./receive.js";
 import { ingestMedia, backfillMedium, quietVideos, MEDIUM } from "./ingest.js";
 import { isVideo } from "./video.js";
@@ -37,10 +37,15 @@ const INCOMING = path.join(DATA_DIR, "incoming");
 // much, and nobody adds anything once there is only so much left. 0 is no limit.
 const JOURNAL_GB = +env("ITINERIS_JOURNAL_GB", 5);
 const KEEP_FREE_GB = +env("ITINERIS_KEEP_FREE_GB", 2);
+// Google counts, and may charge, by the question. All the guests together have so
+// many a day, and any one of them half of that, so that the journal this server
+// was set up for never goes without because of somebody passing by.
+const GUEST_LOOKUPS = +env("ITINERIS_GUEST_LOOKUPS", 1000);
 
 // The creator app lives here. It was /admin behind tinyauth; it is /creator and
 // signs people in itself, because anyone can now make their own journal.
 const BASE = "/creator";
+const UPLOAD = `${BASE}/api/upload`;
 
 // --- who may come in ---------------------------------------------------------
 // Google's authorization-code flow when a client is configured; otherwise the
@@ -83,8 +88,9 @@ app.onError((e, c) => {
 // Words are small. Photos and videos are not, and have a way in of their own
 // (see receive.js). Without this anybody at all could send a body as large as
 // they liked, and it was read to the end before anything else was asked.
-const words = bodyLimit({ maxSize: 1024 * 1024, onError: (c) => c.json({ error: "That is more than fits in one go." }, 413) });
-app.use("*", (c, next) => (c.req.path === `${BASE}/api/upload` ? next() : words(c, next)));
+const upTo = (maxSize) => bodyLimit({ maxSize, onError: (c) => c.json({ error: "That is more than fits in one go." }, 413) });
+const words = upTo(1024 * 1024), aWord = upTo(1024);
+app.use("*", (c, next) => (c.req.path === UPLOAD ? next() : c.req.path.startsWith(`${BASE}/api/views/`) ? aWord(c, next) : words(c, next)));
 
 // Probe target: kubelet reaches the pod directly, so this must not need identity.
 app.get(`${BASE}/healthz`, (c) => c.text("ok\n"));
@@ -104,11 +110,12 @@ function identify(c) {
 }
 
 // A library is created (and the pre-0.21 single-tenant one adopted) the first
-// time its owner is seen in this process.
-const ready = new Set();
-async function libraryFor(who) {
-  if (!ready.has(who.uid)) { await store.adopt(who.uid, who.email); ready.add(who.uid); }
-  return store.library(who.uid);
+// time its owner is seen in this process: once, however many of their requests
+// come in together.
+const ready = new Map();
+function libraryFor({ uid, email }) {
+  if (!ready.has(uid)) ready.set(uid, store.adopt(uid, email).catch((e) => { ready.delete(uid); throw e; }));
+  return ready.get(uid);
 }
 
 // ---- sign in ----------------------------------------------------------------
@@ -211,23 +218,53 @@ app.use(`${BASE}/api/*`, async (c, next) => {
   if (!["GET", "DELETE"].includes(c.req.method)) await room();
   c.set("who", who);
   c.set("lib", await libraryFor(who));
-  await next();
+  if (c.req.path === UPLOAD || !(await store.isGuest(who.uid))) return next();
+  // A journal is read whole and written whole, and a thick one fills a good part
+  // of this process while that lasts. So guests take turns, once all of what they
+  // say is here: one request at a time for each of them, and one for all of them
+  // together, unless it is Google that has to answer.
+  const asks = /\/(google|resolve-link|places\/search)$/.test(c.req.path), lane = `${asks ? "asks" : "words"}/${who.uid}`;
+  const { signal } = c.req.raw;
+  return atMost(8, lane, c, async () => {
+    await c.req.text();
+    return inTurn(lane, () => (signal.aborted ? c.body(null, 499) : asks ? next() : inTurn("guests", next)));
+  });
 });
+
+// One at a time under each name, in the order they came.
+const turns = new Map();
+function inTurn(key, fn) {
+  const turn = (turns.get(key) ?? Promise.resolve()).then(fn);
+  const over = turn.catch(() => {}).then(() => { if (turns.get(key) === over) turns.delete(key); });
+  turns.set(key, over);
+  return turn;
+}
+// ...and no more than so many at once, from when they come in until the answer is
+// out, which somebody can take as long over as they like: five minutes. The app
+// sends one after another, and one that is told to wait tries again by itself.
+const under = new Map();
+async function atMost(most, key, c, fn) {
+  const n = under.get(key) ?? 0;
+  if (n >= most) throw Object.assign(new Error("The ones before it are still on their way."), { status: 503 });
+  under.set(key, n + 1);
+  const { outgoing } = c.env, out = new Promise((r) => outgoing.once("close", r));
+  try { return await fn(); }
+  finally {
+    const late = setTimeout(() => outgoing.destroy(), 300e3);
+    out.then(() => { clearTimeout(late); if (under.get(key) > 1) under.set(key, under.get(key) - 1); else under.delete(key); });
+  }
+}
 async function room(least = KEEP_FREE_GB) {
   const disk = await statfs(DATA_DIR).catch(() => null);
   if (disk && disk.bavail * disk.bsize < least * 1e9) throw noRoom();
 }
 
-// Google counts, and may charge, by the question. A guest has so many a day and
-// all of them together so many, so that the journal this server was set up for
-// never goes without because of somebody passing by.
-const ASKS = { guest: 200, guests: 1000 };
 const asked = { day: "", all: 0, by: new Map() };
 async function mayAsk(uid) {
   if (!(await store.isGuest(uid))) return true;
   if (asked.day !== dayOf()) Object.assign(asked, { day: dayOf(), all: 0, by: new Map() });
   const n = asked.by.get(uid) ?? 0;
-  if (n >= ASKS.guest || asked.all >= ASKS.guests) return false;
+  if (n >= GUEST_LOOKUPS / 2 || asked.all >= GUEST_LOOKUPS) return false;
   asked.by.set(uid, n + 1); asked.all++;
   return true;
 }
@@ -329,36 +366,14 @@ function momentPatch(patch, email) {
   return { upd: { ...upd, editedBy: email, editedAt: new Date().toISOString() }, captions: caps.apply ?? null };
 }
 
-// One try at a time for one file. A phone that lost its line halfway through a
-// video sends it again while the first is still being made: it waits for that
-// one, and finds it in the library.
-const turns = new Map();
-function inTurn(key, fn) {
-  const turn = (turns.get(key) ?? Promise.resolve()).then(fn);
-  const over = turn.catch(() => {}).then(() => { if (turns.get(key) === over) turns.delete(key); });
-  turns.set(key, over);
-  return turn;
-}
-
-// How many uploads one person has on the way at once. A phone sends them one
-// after another, and one that is told to wait tries again by itself.
-const AT_ONCE = 6;
-const arriving = new Map();
-app.post(`${BASE}/api/upload`, async (c) => {
+app.post(UPLOAD, async (c) => {
   const { uid } = c.get("who");
   // Guests stop while there is still a journal's worth of room for the owner.
   const least = KEEP_FREE_GB + ((await store.isGuest(uid)) ? JOURNAL_GB : 0);
-  const n = arriving.get(uid) ?? 0;
-  if (n >= AT_ONCE) return c.json({ error: "The ones before it are still on their way." }, 503);
-  arriving.set(uid, n + 1);
-  let sent;
-  try {
-    sent = await receive(c.req.raw, INCOMING, { max: MAX_UPLOAD, room: () => room(least) });
-    return await take(c, sent);
-  } finally {
-    await sent?.done();
-    if (arriving.get(uid) > 1) arriving.set(uid, arriving.get(uid) - 1); else arriving.delete(uid);
-  }
+  return atMost(6, `uploads/${uid}`, c, async () => {
+    const sent = await receive(c.req.raw, INCOMING, { max: MAX_UPLOAD, room: () => room(least) });
+    try { return await take(c, sent); } finally { await sent.done(); }
+  });
 });
 
 async function take(c, { fields: body, files }) {
@@ -389,22 +404,26 @@ async function take(c, { fields: body, files }) {
   const guest = await store.isGuest(who.uid), shelf = await store.shelf(who.uid);
   const created = [], duplicates = [], errors = [];
   for (const f of files) {
-    await inTurn(`${who.uid}/${f.id}`, async () => {
+    // One photo and one video at a time, or this server is busy with nothing else.
+    // The others wait their turn, on the disk. Guests wait for guests, and for one
+    // of each: a file made to take a minute should keep nobody waiting for long.
+    const kind = isVideo(f.name, f.type) ? "video" : "photo";
+    await inTurn(`${who.uid}/${kind}`, () => inTurn(`${guest ? "guest" : "owner"}/${kind}`, async () => {
+      // Only now: a phone that lost its line halfway through a video sends it again
+      // while the first is still being made, waits for that one, and finds it here.
       const all = await lib.moments(), here = all.find((m) => m.id === f.id);
       if (here) return duplicates.push({ ...here, filename: f.name });
       let made;
       try {
         if (guest && all.length >= MOST.photos) throw full(`${MOST.photos} photos`);
+        if (guest && wordsIn(all, await lib.galleries()) > MOST.words - 1e6) throw full(`${MOST.words / 1e6} MB of words`);
         if (guest && JOURNAL_GB && (await store.weight(who.uid)) > JOURNAL_GB * 1e9) throw full(`${JOURNAL_GB} GB`);
-        // Taking one apart is most of what this process can do at a time, so the
-        // others wait their turn, on the disk. Guests wait for guests: a file made
-        // to keep this busy for a minute should not keep the owner waiting.
-        made = await inTurn(`${guest ? "guest" : "owner"}/${isVideo(f.name, f.type) ? "video" : "photo"}`, () => ingestMedia(f, { dataDir: DATA_DIR, email: who.email, uid: who.uid, shelf }));
+        made = await ingestMedia(f, { dataDir: DATA_DIR, email: who.email, uid: who.uid, shelf });
       } catch (e) { return errors.push({ filename: f.name, error: e.message }); }
       const moment = { ...made, ...upd, tz: upd.t ? "manual" : made.tz, ...(uploadId ? { uploadId } : {}) };
       await lib.updateMoments((list) => [...list, moment]);
       created.push(moment);
-    });
+    }));
   }
   const touched = [...created.map((m) => m.id), ...duplicates.map((d) => d.id)];
   if (created.length) { const ids = new Set(created.map((m) => m.id)); enrichPlaces(lib, (m) => ids.has(m.id)); }
@@ -557,7 +576,10 @@ app.delete(`${BASE}/api/moments/:id`, async (c) => {
   await lib.updateMoments((list) => list.filter((m) => (m.id === id ? ((gone = m), false) : true)));
   if (!gone) return c.json({ error: "not found" }, 404);
   await lib.updateGalleries((gs) => gs.map((g) => ((g.momentIds ?? []).includes(id) ? { ...g, momentIds: g.momentIds.filter((x) => x !== id), updatedAt: new Date().toISOString() } : g)));
-  await store.removeFiles([gone.media?.src, gone.media?.medium, gone.media?.thumb, gone.media?.poster].filter((p) => p && p.startsWith("media/")));
+  const files = [gone.media?.src, gone.media?.medium, gone.media?.thumb, gone.media?.poster].filter((p) => p && p.startsWith("media/"));
+  // ...and from where they were before they were moved (see Store.rehouse), which
+  // goes on answering for a while.
+  await store.removeFiles([...files, ...files.map((f) => `media/${lib.uid}/${path.basename(f)}`)]);
   return c.json({ deleted: id, originalKept: gone.media?.original ?? null });
 });
 
@@ -684,17 +706,25 @@ async function libraries() {
 }
 
 await rm(INCOMING, { recursive: true, force: true });   // what the last stop cut off
-const how = await store.init(SEED_DIR);
+const how = await store.open(SEED_DIR);
 // A data migration, not housekeeping: it has to be done before anything can
 // read the library, or the first request races it (and, if that request is the
-// one that adopts the old layout, wins).
-for (const lib of await libraries()) await dropLegacyPlaceIds(lib);
-for (const uid of await store.users()) {
-  // Whoever has a gallery open goes on seeing it: the old address still answers
-  // for an hour.
-  const leave = await store.rehouse(uid).catch((e) => { console.error(`moving the photos of ${uid}: ${e.message}`); return null; });
-  if (leave) setTimeout(leave, 3600e3).unref();
+// one that adopts the old layout, wins). One that cannot be read is one person's
+// trouble, and no reason to be closed to the others.
+for (const lib of await libraries()) await dropLegacyPlaceIds(lib).catch((e) => console.error(`reading ${lib.uid}: ${e.message}`));
+async function settle() {
+  await store.reconcile();
+  for (const uid of await store.users()) {
+    // Whoever has a gallery open goes on seeing it: the old address still answers
+    // for an hour.
+    const leave = await store.rehouse(uid).catch((e) => { console.error(`moving the photos of ${uid}: ${e.message}`); return null; });
+    if (leave) setTimeout(() => leave().catch((e) => console.error(`the old photos of ${uid}: ${e.message}`)), 3600e3).unref();
+  }
 }
+// Every gallery is written again before the first request, and that takes a
+// moment. With enough guests it would take minutes, and look like a server that
+// never came up: then the rest is done with the door open.
+await Promise.race([settle().catch((e) => console.error("settling:", e)), new Promise((r) => setTimeout(r, 20e3))]);
 serve({ fetch: app.fetch, port: PORT, hostname: "0.0.0.0" }, () => {
   console.log(`itineris creator on :${PORT}  data=${DATA_DIR} (${how})  ui=${UI_DIR}  sign-in=${GOOGLE ? "google" : "proxy header"}`);
 });
