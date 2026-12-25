@@ -21,6 +21,10 @@ const J = async (asked) => {
   return said;
 };
 const json = (method, body) => ({ method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+// The most the server takes in one go (MAX_UPLOAD there). Past it the answer is
+// known, and nobody should send a long video over a hotel's wifi to be told.
+const MOST = 200 * 1024 * 1024;
+const words = (text) => { try { return JSON.parse(text).error; } catch { return null; } };
 // Words go up one after another, so one that hangs must not hold up the rest.
 const soon = (init) => ({ ...init, signal: AbortSignal.timeout?.(20_000) });
 
@@ -47,7 +51,7 @@ export const api = {
   // refused" (a JSON body with errors), which is the difference between retrying
   // forever and asking the user.
   uploadOne: (item, onProgress) =>
-    new Promise((resolve, reject) => {
+    item.file.size > MOST ? Promise.resolve({ error: "This is over 200 MB, and that is the most that fits." }) : new Promise((resolve, reject) => {
       const fd = new FormData();
       fd.append("files", item.file, item.name);
       fd.append("meta", JSON.stringify(item.metaForServer ?? {}));
@@ -60,7 +64,7 @@ export const api = {
       const fail = (message, status) => reject(Object.assign(new Error(message), { status }));
       x.onload = () => {
         if (x.status === 401 || x.status === 403) return fail("signed out", x.status);
-        if (x.status >= 500) return fail(`server error ${x.status}`, x.status);
+        if (x.status >= 500) return fail(words(x.responseText) ?? `server error ${x.status}`, x.status);
         try { resolve(JSON.parse(x.responseText)); }
         catch { /^\s*</.test(x.responseText) ? fail("signed out", 401) : fail(`unexpected response ${x.status}`, x.status || 0); }
       };

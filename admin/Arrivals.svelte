@@ -38,6 +38,8 @@
     if (reading) return { kind: "busy", text: `Getting ${photos(reading)} ready…` };
     if (!total) return null;
     if (rejected.length && !queued.length) return { kind: "rejected", text: `${photos(rejected.length)} ${rejected.length === 1 ? "was" : "were"} refused by the server` };
+    // Not a fault of the connection, and nothing the person holding it can mend.
+    if (queued.some((i) => i.status === 507)) return { kind: "retrying", text: `The server has no room left. ${total === 1 ? "This one stays" : `These ${total} stay`} here until it has` };
     return { kind: "retrying", text: queued.some((i) => i.attempts > 0) ? `Connection trouble — retrying ${photos(total)} automatically` : `${total} waiting to upload` };
   });
   const along = $derived(status?.kind === "busy" ? (done + rejected.length + (uploading?.progress ?? 0)) / Math.max(1, done + total + reading) : null);

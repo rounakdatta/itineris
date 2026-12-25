@@ -41,6 +41,11 @@ spec:
               value: /srv/itineris
             - name: ITINERIS_CREATOR_UI_DIR
               value: /app/dist-admin
+            # How much one guest may keep, and how much of the disk stays free.
+            - name: ITINERIS_JOURNAL_GB
+              value: {{ .Values.admin.journalGb | quote }}
+            - name: ITINERIS_KEEP_FREE_GB
+              value: {{ .Values.admin.keepFreeGb | quote }}
             {{- if .Values.admin.allowedEmails }}
             # An optional guest list. Empty (the default) is the point of the
             # product: anyone with a Google account can make their own journal.

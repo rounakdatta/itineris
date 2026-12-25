@@ -94,16 +94,24 @@ admin:
     # The site's own public address, e.g. https://itineris.taptappers.club.
     # Derived from the request when empty, which is right behind one proxy.
     publicUrl: ""
-  # Uploads are decoded in memory and re-encoded by sharp. A 48 MP photo is
-  # ~200 MB decoded, and two uploads can be in flight at once, so the limit
-  # sits far above the request; sharp runs single-threaded with no cache to
-  # keep the peak bounded.
+  # The disk under the volume is shared with whatever else runs on the machine,
+  # and anybody may sign in. So a guest's journal holds so much (the owner, the
+  # first to sign in, has as much as there is), and nobody adds anything while
+  # less than so much of the disk is free; guests stop one journal's worth before
+  # that. In GB; 0 is no limit. Kubernetes starts to evict pods with 5-10% of a
+  # disk left: keep more than that free.
+  journalGb: 5
+  keepFreeGb: 2
+  # An upload goes to the disk as it arrives. What takes memory is opening it:
+  # one photo and one video at a time for the owner, and one of each for
+  # everybody else. The largest that are let in (server/ingest.js) take about
+  # 400 MB each, so the limit sits far above the request.
   resources:
     requests:
       cpu: 50m
       memory: 128Mi
     limits:
-      memory: 1Gi
+      memory: 1536Mi
 
 # Pod-level. The site's image runs as 101:101, and the admin image deliberately
 # uses the same uid so both own what the other writes on the shared volume.

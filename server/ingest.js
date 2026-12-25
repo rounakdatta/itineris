@@ -5,7 +5,7 @@ import path from "node:path";
 import sharp from "sharp";
 import exifr from "exifr";
 import { localIso } from "./time.js";
-import { isVideo, probe, posterFrame, transcode, videoTime, MAX_VIDEO_SECONDS, VIDEO_MAX_EDGE } from "./video.js";
+import { isVideo, probe, posterFrame, transcode, carriesTags, stripTags, videoTime, MAX_VIDEO_SECONDS, VIDEO_MAX_EDGE } from "./video.js";
 
 // One small pod, occasional bursts of very large phone photos: trade throughput
 // for a bounded peak. Single libvips thread, no operation cache.
@@ -50,28 +50,40 @@ async function readExif(buf) {
 
 // A file is called after the bytes in it: the same one is the same photo, and
 // what is made of it can be cached for ever, because it can never change meaning.
-export const idOf = (buf) => `p${createHash("sha256").update(buf).digest("hex").slice(0, 16)}`;
+export const idFrom = (hash) => `p${hash.digest("hex").slice(0, 16)}`;
+export const idOf = (buf) => idFrom(createHash("sha256").update(buf));
 
 // One uploaded file -> what it needs on disk, and its moment. Photo or video, by
 // what the phone said it was and by the file's name. Whether it is here already
 // is for the library to say, and not for the disk: an original outlives its
 // photo on purpose, and taking it for the photo made one that was deleted and
 // added again "already here", and nowhere to be seen.
-export function ingestMedia(buf, filename, mime, opts) {
-  return isVideo(filename, mime) ? ingestVideo(buf, filename, opts) : ingestPhoto(buf, filename, opts);
+// `file` is what server/receive.js hands over: { path, name, type, id }.
+export const ingestMedia = (file, opts) => (isVideo(file.name, file.type) ? ingestVideo(file, opts) : ingestPhoto(file, opts));
+
+// Where one person's files live. The public half goes by a name of its own (see
+// Store.shelf): it is in the address of every photo they publish.
+const homes = ({ uid, shelf = uid }) => ({ media: `media/${shelf}`, originals: `originals/${uid}` });
+
+// The original, kept. One that is there already is left alone. True when it was
+// not, and this one took its place.
+async function keep(file, from) {
+  if ((await stat(file).catch(() => null))?.size === (await stat(from)).size) return false;
+  await mkdir(path.dirname(file), { recursive: true });
+  await rename(from, file);
+  return true;
 }
 
-// Where one person's files live. `uid` is absent only in the server harness's
-// oldest fixtures, which predate there being more than one person.
-const homes = (uid) => ({ media: uid ? `media/${uid}` : "media", originals: uid ? `originals/${uid}` : "originals" });
-
-// The original, kept. One that is there already is left alone: written again on
-// a full disk, it would be the only copy that went. True when it was written.
-async function keep(file, buf) {
-  if ((await stat(file).catch(() => null))?.size === buf.length) return false;
-  await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, buf);
-  return true;
+// A few bytes can say they are a picture of any size, and are given the memory
+// for it, more than this process has. So: as much as the widest panorama a phone
+// makes, in 16 bits, or one frame of 8K. A plain JPEG needs next to nothing
+// however large it is, because it is read a strip at a time.
+const MOST = { bytes: 420e6, frame: 36e6 };
+const DEPTH = { uchar: 1, char: 1, ushort: 2, short: 2, uint: 4, int: 4, float: 4, complex: 8, double: 8, dpcomplex: 16 };
+async function fits(buf) {
+  const { width, height, channels, depth, format, isProgressive } = await sharp(buf, { failOn: "none" }).metadata();
+  if (format === "jpeg" && !isProgressive) return;
+  if (buf.length + width * height * channels * (DEPTH[depth] ?? 1) * (isProgressive ? 2 : 1) > MOST.bytes) throw new Error("this photo is too large to open here");
 }
 
 // The three photo tiers from any raster buffer (a photo, or a video's poster frame).
@@ -92,16 +104,17 @@ async function tiers(buf, dataDir, hash, home) {
 
 // One uploaded video -> the original kept, an H.264 copy every browser plays,
 // a poster frame in the photo tiers, and a moment whose media.type is "video".
-async function ingestVideo(buf, filename, { id = idOf(buf), dataDir, email, uid }) {
-  const home = homes(uid), hash = id.slice(1);
+async function ingestVideo({ path: from, name: filename, id }, { dataDir, email, ...who }) {
+  const home = homes(who), hash = id.slice(1);
   const ext = (path.extname(filename || "").toLowerCase().replace(/[^a-z0-9.]/g, "") || ".mp4").slice(0, 8);
   const originalRel = `${home.originals}/${hash}${ext}`;
   const originalAbs = path.join(dataDir, originalRel);
-  const written = await keep(originalAbs, buf);
+  const written = await keep(originalAbs, from);
   const tmp = await mkdtemp(path.join(os.tmpdir(), "itineris-video-"));
   try {
     const info = await probe(originalAbs);
     if (!info.width || !info.height) throw new Error("not a video we can read");
+    if (info.width * info.height > MOST.frame) throw new Error("this video is larger than 8K");
     if (info.duration && info.duration > MAX_VIDEO_SECONDS) throw new Error(`video is ${Math.round(info.duration)} s long; the limit is ${MAX_VIDEO_SECONDS} s`);
     const poster = await tiers(await posterFrame(originalAbs, info.duration), dataDir, hash, home.media);
     const srcRel = `${home.media}/${hash}-${VIDEO_MAX_EDGE}.mp4`;
@@ -127,14 +140,16 @@ async function ingestVideo(buf, filename, { id = idOf(buf), dataDir, email, uid 
 }
 
 // One uploaded photo -> the original kept, the three tiers, and a moment.
-async function ingestPhoto(buf, filename, { id = idOf(buf), dataDir, email, uid }) {
-  const home = homes(uid), hash = id.slice(1);
+async function ingestPhoto({ path: from, name: filename, id }, { dataDir, email, ...who }) {
+  const home = homes(who), hash = id.slice(1);
   const ext = (path.extname(filename || "").toLowerCase().replace(/[^a-z0-9.]/g, "") || ".jpg").slice(0, 8);
   const originalRel = `${home.originals}/${hash}${ext}`;
   const largeRel = `${home.media}/${hash}-${LARGE}.webp`;
   const mediumRel = `${home.media}/${hash}-${MEDIUM}.webp`;
   const thumbRel = `${home.media}/${hash}-${THUMB}.webp`;
 
+  const buf = await readFile(from);
+  await fits(buf);
   const exif = await readExif(buf);
   const { t, tz } = localIso(exif);
 
@@ -152,7 +167,7 @@ async function ingestPhoto(buf, filename, { id = idOf(buf), dataDir, email, uid 
     .resize({ width: THUMB, height: THUMB, fit: "inside", withoutEnlargement: true })
     .webp({ quality: 74 }).toBuffer();
 
-  await keep(path.join(dataDir, originalRel), buf);
+  await keep(path.join(dataDir, originalRel), from);
   await mkdir(path.join(dataDir, home.media), { recursive: true });
   await writeFile(path.join(dataDir, largeRel), large.data);
   await writeFile(path.join(dataDir, mediumRel), medium);
@@ -191,4 +206,18 @@ export async function backfillMedium(lib, dataDir) {
   }
   if (made.size) await lib.updateMoments((ms) => ms.map((x) => (made.has(x.id) && !x.media.medium ? { ...x, media: { ...x.media, medium: made.get(x.id) } } : x)));
   return made.size;
+}
+
+// Until 0.27 the video a gallery shows still carried what the camera had written
+// into it, the exact spot included, whatever its owner had since said about the
+// place. Looked at again at every start, because it costs next to nothing.
+export async function quietVideos(lib, dataDir) {
+  let n = 0;
+  for (const m of await lib.moments()) {
+    if (m.media?.type !== "video" || !m.media.src) continue;
+    const file = path.join(dataDir, m.media.src);
+    try { if ((await exists(file)) && (await carriesTags(file))) { await stripTags(file); n++; } }
+    catch (e) { console.error(`video ${m.id}: ${e.message}`); }
+  }
+  return n;
 }

@@ -7,14 +7,18 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { crc32 } from "node:zlib";
 import sharp from "sharp";
 import { idOf, ingestMedia } from "../server/ingest.js";
 
-let dir;
-beforeEach(async () => { dir = await mkdtemp(path.join(os.tmpdir(), "itineris-ingest-")); });
-afterEach(() => rm(dir, { recursive: true, force: true }));
+let dir, sent;
+beforeEach(async () => { [dir, sent] = await Promise.all(["ingest", "sent"].map((d) => mkdtemp(path.join(os.tmpdir(), `itineris-${d}-`)))); });
+afterEach(() => Promise.all([dir, sent].map((d) => rm(d, { recursive: true, force: true }))));
 const uid = "a".repeat(16);
-const add = (buf, name) => ingestMedia(buf, name, "", { dataDir: dir, email: "t@example.com", uid });
+const add = async (buf, name) => {
+  await writeFile(path.join(sent, "0"), buf);
+  return ingestMedia({ path: path.join(sent, "0"), name, type: "", id: idOf(buf) }, { dataDir: dir, email: "t@example.com", uid });
+};
 const original = (buf, ext) => path.join(dir, "originals", uid, `${idOf(buf).slice(1)}${ext}`);
 const leave = async (file, bytes) => { await mkdir(path.dirname(file), { recursive: true }); await writeFile(file, bytes); await utimes(file, 1, 1); };
 const jpg = await sharp({ create: { width: 80, height: 60, channels: 3, background: "#2a6" } }).jpeg().toBuffer();
@@ -56,6 +60,19 @@ describe("what is opened at all", () => {
   it("...and not a drawing that calls itself one", async () => {
     const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60"><rect width="80" height="60"/></svg>');
     for (const name of ["a.svg", "a.jpg"]) await expect(add(svg, name), name).rejects.toThrow(/unsupported image/);
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  // A few bytes can say they are any size, and are given the memory for it.
+  it("...nor one that says it is larger than anything anybody took", async () => {
+    const png = await sharp({ create: { width: 80, height: 60, channels: 3, background: "#2a6" } }).png().toBuffer();
+    const says = (w, h) => {
+      const b = Buffer.from(png);
+      b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20);
+      b.writeUInt32BE(crc32(b.subarray(12, 29)), 29);
+      return b;
+    };
+    await expect(add(says(16000, 16000), "a.png")).rejects.toThrow(/too large to open/);
     expect(await readdir(dir)).toEqual([]);
   });
 });

@@ -250,7 +250,7 @@ export class Outbox {
           }
           it.attempts += 1;
           it.state = "waiting";
-          it.error = e?.message ?? "network error";
+          it.error = e?.message ?? "network error"; it.status = e?.status ?? 0;
           it.nextAt = this.now() + backoff(it.attempts);
           await this.#keep(it);
         }

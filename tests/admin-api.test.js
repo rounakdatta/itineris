@@ -23,6 +23,27 @@ describe("who said no", () => {
   });
 });
 
+describe("sending one up", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const sent = vi.fn();
+  const answers = (status, responseText) => vi.stubGlobal("XMLHttpRequest", class {
+    upload = {}; status = status; responseText = responseText;
+    open() {} send(form) { sent(form); this.onload(); }
+  });
+  const item = (size = 3) => { const file = new Blob(["abc"]); Object.defineProperty(file, "size", { value: size }); return { id: "a", name: "a.mp4", type: "video/mp4", file }; };
+  it("what the server says about itself is passed on, and a proxy's page is not", async () => {
+    answers(507, '{"error":"There is no room left on the server."}');
+    await expect(api.uploadOne(item())).rejects.toMatchObject({ status: 507, message: "There is no room left on the server." });
+    answers(502, "Bad Gateway");
+    await expect(api.uploadOne(item())).rejects.toMatchObject({ status: 502, message: "server error 502" });
+  });
+  it("one that is larger than the server takes is refused here, and never sent", async () => {
+    sent.mockClear(); answers(200, '{"created":[]}');
+    expect(await api.uploadOne(item(200 * 1024 * 1024 + 1))).toEqual({ error: "This is over 200 MB, and that is the most that fits." });
+    expect(sent).not.toHaveBeenCalled();
+  });
+});
+
 describe("time editing helpers", () => {
   it("split keeps seconds and offset apart from what the picker edits", () => {
     expect(splitIso("2026-03-14T08:40:12+08:00")).toEqual({ local: "2026-03-14T08:40", seconds: ":12", offset: "+08:00" });

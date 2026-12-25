@@ -1,5 +1,5 @@
-import { readFile, writeFile, rename, mkdir, cp, unlink, access, readdir, rm } from "node:fs/promises";
-import { randomBytes } from "node:crypto";
+import { readFile, writeFile, rename, mkdir, cp, link, unlink, access, readdir, rm, stat } from "node:fs/promises";
+import { createHmac, randomBytes } from "node:crypto";
 import path from "node:path";
 import { countView, visitorKey, dayOf, newSalt } from "./views.js";
 import { stopsOf, walkKey } from "./route.js";
@@ -21,14 +21,16 @@ import { planCard, previewHtml } from "./preview.js";
 //   data/previews/<id>.html     what a chat is told about its link, and
 //   data/previews/<id>-*.jpg    the picture it shows (see server/preview.js)
 //   library/cards.json          gallery token -> which photos are on that picture
-//   media/<uid>/                content-hashed derivatives (public by obscurity)
+//   media/<shelf>/              content-hashed derivatives (public by obscurity),
+//                               under a name that says nothing (see Store.shelf)
 //   originals/<uid>/            never served
+//   incoming/                   uploads on their way in, never served
 //
 // Uploads are therefore private until placed in a gallery, a photo can sit in
 // many galleries, and every gallery URL is an unguessable token.
 //
 // Gallery tokens are global, so `/g/<token>` means the same thing whoever made
-// it; everything else is per person. Media is filed under the uid as well --
+// it; everything else is per person. Media is filed per person as well --
 // two people who upload the same photo would otherwise share one derivative,
 // and the first to delete it would break the other's gallery.
 //
@@ -66,8 +68,19 @@ export const UID_RE = /^[0-9a-f]{16}$/;
 // somebody signs in and adopts it. Deliberately not a valid uid, so it can
 // never collide with a real one or turn up in users().
 export const LEGACY = "legacy";
+// Every gallery answers to its token as well as to its name, and the two are
+// published side by side: a name that is somebody's token would be written over
+// their gallery.
+const taken = (slug, token, slugs, owners) => (!!slugs[slug] && slugs[slug] !== token) || !!owners[slug];
 // The preview of "/" itself. Not a name any gallery could have.
 const FRONT = "_home";
+
+// The most a guest's journal holds, which is anybody's but the owner's: sign-in
+// is open to everyone. No trip comes near it, and past it one person slows the
+// server down for all the others, because every write publishes all of their
+// galleries again and everybody else's waits for that.
+export const MOST = { photos: 5000, galleries: 200, placed: 20_000 };
+export const full = (what) => Object.assign(new Error(`This journal is full: ${what} is the most it holds.`), { status: 413 });
 
 // The public shape of a moment. Whitelist, never blacklist: a new private field
 // on the library record must be added here on purpose before it can leak.
@@ -170,7 +183,12 @@ export class Library {
   }
   updateGalleries(fn) {
     return this.#run(async () => {
-      const next = await fn(await this.galleries());
+      const had = await this.galleries(), next = await fn(had);
+      const placed = (gs) => gs.reduce((n, g) => n + (g.momentIds?.length ?? 0), 0);
+      if (await this.store.isGuest(this.uid)) {
+        if (next.length > Math.max(MOST.galleries, had.length)) throw full(`${MOST.galleries} galleries`);
+        if (placed(next) > Math.max(MOST.placed, placed(had))) throw full(`${MOST.placed} photos over all its galleries`);
+      }
       await atomicWrite(this.paths.galleries, next);
       return next;
     });
@@ -260,12 +278,9 @@ export class Store {
 
   #owners() { return readJson(this.paths.owners, {}); }
   slugs() { return readJson(this.paths.slugs, {}); }
-  // Who, if anyone, already answers to this name. Global: there is only one
+  // Whether somebody already answers to this name. Global: there is only one
   // root namespace, and it is first come, first served.
-  async slugTaken(slug, exceptToken = null) {
-    const t = (await this.slugs())[slug];
-    return !!t && t !== exceptToken;
-  }
+  async slugTaken(slug, exceptToken = null) { return taken(slug, exceptToken, await this.slugs(), await this.#owners()); }
   // Walking routes between stops, keyed by the two points. Shared across every
   // gallery on the volume: the same hop between two hawker centres is one
   // lookup however many galleries it appears in, and however many people look.
@@ -352,7 +367,39 @@ export class Store {
   // does not move, so somebody else making their own journal cannot take over
   // the front page.
   async ownerUid() { return (await this.#instance()).owner ?? null; }
+  async isGuest(uid) { return uid !== LEGACY && uid !== (await this.ownerUid()); }
   async ownerOf(token) { return (await this.#owners())[token] ?? null; }
+
+  // The folder somebody's published photos are in, and so a part of the address
+  // of each. It used to be their uid, which is what anybody gets who puts their
+  // e-mail address through the same hash: enough to check a guess at whose
+  // gallery it is.
+  async shelf(uid) {
+    const salt = await this.serialize(() => this.#viewSalt());
+    return createHmac("sha256", salt).update(`media/${uid}`).digest("hex").slice(0, 16);
+  }
+  // Photos from when it was, moved there. They are at both addresses until the
+  // library and every gallery say the new one, and then until what this returns
+  // is called. Cut short, it is done again at the next start. Null: none to move.
+  async rehouse(uid) {
+    const from = `media/${uid}`, to = `media/${await this.shelf(uid)}`;
+    const files = await readdir(path.join(this.dir, from)).catch(() => []);
+    if (!files.length) return null;
+    await mkdir(path.join(this.dir, to), { recursive: true });
+    for (const f of files) await link(path.join(this.dir, from, f), path.join(this.dir, to, f)).catch((e) => { if (e.code !== "EEXIST") throw e; });
+    const moved = (v) => (typeof v === "string" && v.startsWith(`${from}/`) ? to + v.slice(from.length) : v);
+    await this.library(uid).updateMoments((ms) => ms.map((m) => ({ ...m, media: Object.fromEntries(Object.entries(m.media ?? {}).map(([k, v]) => [k, moved(v)])) })));
+    return () => rm(path.join(this.dir, from), { recursive: true, force: true });
+  }
+  // What somebody's photos take up, those they have deleted included: the
+  // originals of them are still here.
+  async weight(uid) {
+    let bytes = 0;
+    for (const dir of [`originals/${uid}`, `media/${await this.shelf(uid)}`]) {
+      for (const f of await readdir(path.join(this.dir, dir)).catch(() => [])) bytes += (await stat(path.join(this.dir, dir, f)).catch(() => null))?.size ?? 0;
+    }
+    return bytes;
+  }
 
   // The single-tenant library from before 0.21 belongs to whoever signs in
   // first -- on a deployment that has been running, that is the person whose
@@ -464,13 +511,16 @@ export class Store {
       // Which galleries were this person's BEFORE this pass. Both prunes need
       // it, and the owners prune below is about to forget the deleted ones.
       const wasMine = new Set(Object.entries(owners).filter(([, o]) => o === uid).map(([id]) => id));
-      const keep = new Set();
+      const keep = new Set(), names = new Map();
       for (const g of galleries) {
+        // Checked when it was given out, but not always as well as now.
+        const slug = g.slug && !taken(g.slug, g.id, slugs, owners) ? g.slug : null;
         const projection = materializeGallery(g, moments, tracks, walks);
-        await this.#publish(projection, { slug: g.slug, front: g === home, card: await this.#cardFor(projection, cards) });
+        await this.#publish(projection, { slug, front: g === home, card: await this.#cardFor(projection, cards) });
         owners[g.id] = uid;
         keep.add(g.id);
-        if (g.slug) slugs[g.slug] = g.id;
+        names.set(g.id, slug);
+        if (slug) slugs[slug] = g.id;
       }
       const dropped = [];
       for (const id of wasMine) {
@@ -486,12 +536,11 @@ export class Store {
       // A name this person's gallery has given up -- renamed, cleared, or the
       // whole gallery deleted -- stops answering, and the name is free for
       // anybody again. Someone else's names are not ours to touch.
-      const mine = new Map(galleries.map((g) => [g.id, g.slug ?? null]));
       for (const [slug, tok] of Object.entries(slugs)) {
         if (!wasMine.has(tok) && !keep.has(tok)) continue;
-        if (mine.get(tok) === slug) continue;
+        if (names.get(tok) === slug) continue;
         delete slugs[slug];
-        await this.#retire(slug);
+        if (!owners[slug]) await this.#retire(slug);
       }
       await atomicWrite(this.paths.owners, owners);
       await atomicWrite(this.paths.slugs, slugs);
@@ -506,7 +555,9 @@ export class Store {
   // galleries nobody owns any more (a half-finished delete, an old layout).
   async reconcile() {
     const uids = await this.users();
-    for (const uid of uids) await this.materialize(uid);
+    // One journal that cannot be written, and on a full disk none can, is no
+    // reason for the server not to start: what it published last still stands.
+    for (const uid of uids) await this.materialize(uid).catch((e) => console.error(`publishing ${uid}: ${e.message}`));
     // A deployment that has never been signed into still has a journal to
     // serve -- the seed, or whatever the single-tenant layout left behind.
     if (await this.legacy()) await this.materialize(LEGACY);
@@ -542,6 +593,7 @@ export class Store {
   // Everything a person has, gone. (Not wired to a route yet; here so that
   // "delete my account" is a five-line change rather than an archaeology dig.)
   async forget(uid) {
+    const shelf = await this.shelf(uid);
     return this.serialize(async () => {
       const owners = await this.#owners();
       const slugs = await this.slugs();
@@ -561,8 +613,7 @@ export class Store {
       await atomicWrite(this.paths.slugs, slugs);
       await atomicWrite(this.paths.cards, cards);
       await rm(path.join(this.paths.users, uid), { recursive: true, force: true });
-      await rm(path.join(this.dir, "media", uid), { recursive: true, force: true });
-      await rm(path.join(this.dir, "originals", uid), { recursive: true, force: true });
+      for (const dir of [`media/${uid}`, `media/${shelf}`, `originals/${uid}`]) await rm(path.join(this.dir, dir), { recursive: true, force: true });
     });
   }
 }

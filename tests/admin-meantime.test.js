@@ -142,8 +142,9 @@ describe("no line at all", { timeout: 20_000 }, () => {
     await choose("a.jpg"); await waitFor(() => expect(api.uploadOne).toHaveBeenCalled());
     await opened("Ann"); await write("Kaya toast"); await press("Save");
     await waitFor(() => expect(line()).toMatch(/^The server is not answering\./));
-    server.fail = {}; await answer("Try again"); await settle(100);
-    expect(on("ann").caption).toBe("Kaya toast"); expect(on("up-a.jpg")).toBeTruthy();
+    server.fail = {}; await answer("Try again");
+    // Sooner than it would have tried again by itself, which is 1.7 s at the least.
+    await waitFor(() => { expect(on("ann").caption).toBe("Kaya toast"); expect(on("up-a.jpg")).toBeTruthy(); }, { timeout: 1000 });
   });
   it("...and it is not the last word on what was done to several of them since", async () => {
     await start(); server.fail.patch = no();

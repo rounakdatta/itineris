@@ -51,6 +51,13 @@ the tests drive it. Set both and it runs the sign-in itself and stops believing
 that header, because a deployment must be one or the other and never quietly
 both. The redirect URI to register is `<your site>/creator/auth/callback`.
 
+Anyone with a Google account may sign in; `ITINERIS_CREATOR_EMAILS` keeps it to
+a few. The first to sign in is the owner. Everybody after that is a guest, whose
+journal holds 5 GB (`ITINERIS_JOURNAL_GB`), 5,000 photos and 200 galleries.
+Nobody adds anything while less than 2 GB of the disk is free
+(`ITINERIS_KEEP_FREE_GB`), and guests stop one journal's worth before that. In
+either, 0 is no limit.
+
 The demo trip is generated, not committed: `dev`, `build` and `test` all run
 `scripts/make-seed.js` first.
 
@@ -72,6 +79,7 @@ GHCR; `homelab.setup` pins the chart version.
 
 ## What else
 
+- What a camera writes into a file stays with the original, which is never served: the published copies of photos and videos say nothing of where they were taken, or with what. The pin is what says where, and it can be moved or taken off.
 - Phones strip GPS from photos handed to a website, so pictures picked on a phone arrive unplaced — the creator app can place a whole selection at once.
 - One volume, many journals: `users/<uid>/` per person, `media/<uid>/` for their derivatives, and a gallery token that is global so `/g/<token>` means the same thing whoever made it. The single-tenant library from before 0.21 belongs to whoever signs in first.
 - The Maps key reaches the browser via `/config.json`, mounted by the chart. Place details are looked up server-side, once per place.

@@ -9,7 +9,7 @@ import { api } from "../admin/lib/api.js";
 import Arrivals from "../admin/Arrivals.svelte";
 import AddPhotos from "../admin/AddPhotos.svelte";
 
-const item = (o) => ({ id: o.id, name: o.name ?? o.id + ".jpg", type: o.type ?? "image/jpeg", size: 1, file: null, thumb: null, exif: {}, meta: { tags: o.tags ?? [], galleries: o.galleries ?? [], lat: o.lat ?? null, lng: o.lng ?? null }, state: o.state ?? "waiting", attempts: o.attempts ?? 0, error: o.error ?? null, progress: o.progress ?? 0 });
+const item = (o) => ({ id: o.id, name: o.name ?? o.id + ".jpg", type: o.type ?? "image/jpeg", size: 1, file: null, thumb: null, exif: {}, meta: { tags: o.tags ?? [], galleries: o.galleries ?? [], lat: o.lat ?? null, lng: o.lng ?? null }, state: o.state ?? "waiting", attempts: o.attempts ?? 0, error: o.error ?? null, status: o.status, progress: o.progress ?? 0 });
 const photo = (id, o = {}) => ({ id, t: "2026-03-14T08:40:00+08:00", place: "", tags: [], galleries: [], lat: 1.29, lng: 103.85, media: { src: `media/${id}.webp`, w: 3, h: 4 }, ...o });
 const fakeOutbox = () => ({ add: vi.fn(), retryNow: vi.fn(), remove: vi.fn() });
 const q = (o = {}) => ({ items: [], blocked: false, flushing: false, online: true, ready: true, reading: 0, ...o });
@@ -34,6 +34,13 @@ describe("Arrivals: on their way up", () => {
     await press("Remove b.jpg from the queue");
     expect(outbox.remove).toHaveBeenCalledWith("b");
     expect(screen.getByText("food")).toBeInTheDocument();
+  });
+  it("no room on the server is not called trouble with the connection", async () => {
+    const full = (id) => item({ id, attempts: 1, error: "There is no room left on the server, so nothing was saved.", status: 507 });
+    const { rerender } = show({ queue: q({ items: [full("a")] }) });
+    expect(screen.getByRole("status")).toHaveTextContent("The server has no room left. This one stays here until it has");
+    await rerender({ queue: q({ items: [full("a"), item({ id: "b" })] }) });
+    expect(screen.getByRole("status")).toHaveTextContent("These 2 stay here until it has");
   });
   it("retrying after failures is honest about it", () => {
     show({ queue: q({ items: [item({ id: "a", attempts: 3, error: "network error" })] }) });
