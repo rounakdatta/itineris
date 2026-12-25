@@ -1,7 +1,7 @@
 // One service worker, two apps. Strategies:
-//   navigation  the cached shell, instantly (works offline and on a 1 KB/s link);
-//               new versions arrive through the worker's own update cycle and
-//               the page offers a reload
+//   navigation  network first (2s), so a release is what the very next visit
+//               shows; else the kept shell, offline and on a 1 KB/s link alike.
+//               A page left open while a new version arrives offers a reload
 //   shell       hashed assets: the version's own cache first, then the shared
 //               asset cache, then the network (stored for next time)
 //   data        network first (12s), else the last copy, marked X-Itineris-Cache
@@ -15,8 +15,8 @@
 // activate, so an update never has to re-download a megabyte to take over.
 import { classify, normalizeTileKey } from "./strategies.js";
 
-export function installSw(sw, { app, version, precache, keep = precache, indexUrl, scope, dataPrefixes = [], apiPaths = [] }) {
-  const SHELL = `itineris-${app}-shell-${version}`;
+export function installSw(sw, { app, version, precache, keep = precache, indexUrl, scope, dataPrefixes = [], apiPaths = [], asksFirst = null }) {
+  const SHELLS = `itineris-${app}-shell-`, LIVE = `${SHELLS}live-`, SHELL = LIVE + version;
   const ASSETS = `itineris-${app}-assets`;
   const DATA = `itineris-${app}-data`;
   const MEDIA = "itineris-media";
@@ -28,20 +28,26 @@ export function installSw(sw, { app, version, precache, keep = precache, indexUr
   // just fetched fresh itself (its index.html, above all, must never be stale).
   const inherit = (url) => keepUrls.has(url) && !precached.has(url);
 
+  // A file with its hash in its name can come out of the browser's own cache. The
+  // page cannot: a browser that had seen it lately handed 0.27.0 the page of
+  // 0.26.0 to keep, and that is what the creator then showed on every visit,
+  // reloaded or not, with nothing to press.
+  const anew = (u) => (u.includes("/assets/") ? u : new Request(new URL(u, origin), { cache: "reload" }));
+  let began = NaN;
   sw.addEventListener("install", (e) => {
-    e.waitUntil(caches.open(SHELL).then((c) => c.addAll(precache)).then(() => sw.skipWaiting()));
+    began = Date.now();
+    e.waitUntil(caches.open(SHELL).then((c) => c.addAll(precache.map(anew))).then(() => sw.skipWaiting()));
   });
 
   sw.addEventListener("activate", (e) => {
     e.waitUntil((async () => {
-      const assets = await caches.open(ASSETS);
-      for (const k of await caches.keys()) {
-        if (!k.startsWith(`itineris-${app}-shell-`) || k === SHELL) continue;
+      const assets = await caches.open(ASSETS), old = (await caches.keys()).filter((k) => k.startsWith(SHELLS) && k !== SHELL);
+      for (const k of old) {
         // Carry over what this version still uses (the MapLibre chunk, typically).
-        const old = await caches.open(k);
-        for (const req of await old.keys()) {
+        const shell = await caches.open(k);
+        for (const req of await shell.keys()) {
           if (inherit(req.url) && !(await assets.match(req))) {
-            const res = await old.match(req);
+            const res = await shell.match(req);
             if (res) await assets.put(req, res);
           }
         }
@@ -49,17 +55,45 @@ export function installSw(sw, { app, version, precache, keep = precache, indexUr
       }
       for (const req of await assets.keys()) if (!inherit(req.url)) await assets.delete(req);
       await sw.clients.claim();
+      if (old.some((k) => !k.startsWith(LIVE))) await moveOn();
     })());
   });
+
+  // Up to 0.27.0 a page came off the device before the network was asked, so a
+  // release was seen one visit late, by one app on one address at a time. Whoever
+  // has just opened such a page is taken to this version; ten seconds in they are
+  // in the middle of something, and the page itself offers a reload. This can go
+  // once nobody has a copy that old.
+  async function moveOn() {
+    const open = (await sw.clients.matchAll({ type: "window" })).filter((w) => kindOf(w.url) === "navigation");
+    if (!((await openFor(open)) < 10_000)) return;
+    for (const w of open) w.navigate(w.url).catch(() => {});   // not awaited: that page waits for this worker to be done here
+  }
+  // A worker is not told when a page was opened, only when it was sent for itself,
+  // which a page does on opening and every hour after. That will not do for the
+  // creator, where somebody may have typed what is not saved yet. But what its
+  // page asks the server first is kept with the time on it, and so is the page
+  // this version came with: between the two is how old the one was by then.
+  async function openFor(windows) {
+    const since = Date.now() - began;
+    if (!asksFirst) return since;
+    if (windows.length > 1) return Infinity;
+    const at = async (url, cacheName) => Date.parse((await caches.match(url, { cacheName }))?.headers.get("date"));
+    return since + (await at(indexUrl, SHELL)) - (await at(asksFirst, DATA));
+  }
 
   const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms))]);
   const marked = (res) => { const h = new Headers(res.headers); h.set("X-Itineris-Cache", "fallback"); return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h }); };
   const offline = () => new Response("", { status: 503, statusText: "offline" });
 
+  // A server between two versions (502, 503) is nothing to look at either.
   async function navigation(req) {
-    const cached = await caches.match(indexUrl, { cacheName: SHELL });
-    if (cached) return cached;
-    try { return await fetch(req); } catch { return new Response("offline", { status: 503 }); }
+    const live = fetch(req);
+    try {
+      const res = await withTimeout(live, 2000);
+      if (res.status < 500) return res;
+    } catch { /* no network, or not enough of it */ }
+    return (await caches.match(indexUrl, { cacheName: SHELL })) ?? live.catch(() => new Response("offline", { status: 503 }));
   }
   async function shellAsset(req) {
     const hit = (await caches.match(req, { cacheName: SHELL })) ?? (await caches.match(req, { cacheName: ASSETS }));
@@ -92,10 +126,11 @@ export function installSw(sw, { app, version, precache, keep = precache, indexUr
     } catch { return offline(); }
   }
 
+  const kindOf = (url) => classify(url, { origin, scope, dataPrefixes, apiPaths });
   sw.addEventListener("fetch", (e) => {
     const req = e.request;
     if (req.method !== "GET") return;
-    const kind = classify(req.url, { origin, scope, dataPrefixes, apiPaths });
+    const kind = kindOf(req.url);
     if (req.mode === "navigate") { if (kind === "navigation" || kind === "data") e.respondWith(navigation(req)); return; }
     if (kind === "shell") e.respondWith(shellAsset(req));
     else if (kind === "data") e.respondWith(networkFirst(req, DATA, 12000));

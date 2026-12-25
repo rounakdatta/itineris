@@ -7,7 +7,7 @@ const abs = (u) => (typeof u === "string" ? new URL(u, origin).href : u.url);
 // Just enough of the Cache API for the worker's code paths.
 class FakeCache {
   constructor() { this.map = new Map(); }
-  async addAll(urls) { for (const u of urls) { const r = await fetch(abs(u)); if (!r.ok) throw new Error(`addAll ${u}`); this.map.set(abs(u), r); } }
+  async addAll(urls) { for (const u of urls) { const r = await fetch(u); if (!r.ok) throw new Error(`addAll ${u}`); this.map.set(abs(u), r); } }
   async put(req, res) { this.map.set(abs(req), res); }
   async match(req) { const r = this.map.get(abs(req)); return r ? r.clone() : undefined; }
   async keys() { return [...this.map.keys()].map((url) => ({ url })); }
@@ -21,10 +21,10 @@ class FakeCaches {
   async match(req, { cacheName } = {}) { for (const n of cacheName ? [cacheName] : this.stores.keys()) { const hit = await this.stores.get(n)?.match(req); if (hit) return hit; } return undefined; }
 }
 
-let caches, fetched, network, sw, handlers, pending;
+let caches, fetched, reloaded, network, sw, handlers, pending, open;
 const boot = (opts) => {
   handlers = {}; pending = [];
-  sw = { location: { origin }, addEventListener: (t, fn) => (handlers[t] = fn), skipWaiting: vi.fn(async () => {}), clients: { claim: vi.fn(async () => {}) } };
+  sw = { location: { origin }, addEventListener: (t, fn) => (handlers[t] = fn), skipWaiting: vi.fn(async () => {}), clients: { claim: vi.fn(async () => {}), matchAll: async () => open } };
   installSw(sw, { app: "viewer", indexUrl: "/index.html", scope: "/", dataPrefixes: ["/data/"], ...opts });
 };
 const fire = async (type, event = {}) => { handlers[type]({ waitUntil: (p) => pending.push(p), ...event }); await Promise.all(pending); pending = []; };
@@ -32,10 +32,10 @@ const request = async (url, extra = {}) => { let out = null; handlers.fetch({ re
 const body = (r) => r.text();
 
 beforeEach(() => {
-  caches = new FakeCaches(); fetched = [];
+  caches = new FakeCaches(); fetched = []; reloaded = []; open = [];
   network = (url) => new Response(`net:${new URL(url).pathname}`, { status: 200 });
   vi.stubGlobal("caches", caches);
-  vi.stubGlobal("fetch", vi.fn(async (req) => { const url = abs(req); fetched.push(new URL(url).pathname); return network(url); }));
+  vi.stubGlobal("fetch", vi.fn(async (req) => { const url = abs(req), at = new URL(url).pathname; fetched.push(at); if (req.cache === "reload") reloaded.push(at); return network(url); }));
 });
 
 describe("worker: install and update", () => {
@@ -43,8 +43,16 @@ describe("worker: install and update", () => {
     boot({ version: "v2", precache: ["/index.html", "/assets/index-2.js"], keep: ["/index.html", "/assets/index-2.js", "/assets/maplibre-x.js"] });
     await fire("install");
     expect(fetched).toEqual(["/index.html", "/assets/index-2.js"]);
-    expect([...caches.stores.get("itineris-viewer-shell-v2").map.keys()]).toEqual([`${origin}/index.html`, `${origin}/assets/index-2.js`]);
+    expect([...caches.stores.get("itineris-viewer-shell-live-v2").map.keys()]).toEqual([`${origin}/index.html`, `${origin}/assets/index-2.js`]);
     expect(sw.skipWaiting).toHaveBeenCalled();
+  });
+  it("the page it keeps is the server's, never one the browser had put by", async () => {
+    // The creator's page used to go out with a date and no word on how long it
+    // lasts. A browser that had met it lately gave the new version the old one's,
+    // and that is what it then showed, for good.
+    boot({ version: "v2", precache: ["/index.html", "/manifest.webmanifest", "/assets/index-2.js"] });
+    await fire("install");
+    expect(reloaded).toEqual(["/index.html", "/manifest.webmanifest"]);   // a name with a hash in it can come from anywhere
   });
   it("on activate, carries the still-used chunk over from the previous version and drops the rest", async () => {
     const v1 = await caches.open("itineris-viewer-shell-v1");
@@ -52,13 +60,74 @@ describe("worker: install and update", () => {
     (await caches.open("itineris-viewer-assets")).put("/assets/stale-y.js", new Response("stale"));
     boot({ version: "v2", precache: ["/index.html", "/assets/index-2.js"], keep: ["/index.html", "/assets/index-2.js", "/assets/maplibre-x.js"] });
     await fire("install"); await fire("activate");
-    expect(await caches.keys()).toEqual(["itineris-viewer-assets", "itineris-viewer-shell-v2"]);
+    expect(await caches.keys()).toEqual(["itineris-viewer-assets", "itineris-viewer-shell-live-v2"]);
     const assets = caches.stores.get("itineris-viewer-assets");
     expect([...assets.map.keys()]).toEqual([`${origin}/assets/maplibre-x.js`]);   // not the old index.html, not the old app
     expect(await body(await assets.match("/assets/maplibre-x.js"))).toBe("maplibre");
-    expect(await body(await request("/", { mode: "navigate" }))).toBe("net:/index.html");   // the new page, never the old one
+    expect(await body(await caches.match("/index.html", { cacheName: "itineris-viewer-shell-live-v2" }))).toBe("net:/index.html");   // the new page, never the old one
     expect(fetched).not.toContain("/assets/maplibre-x.js");     // it did not have to be downloaded again
     expect(sw.clients.claim).toHaveBeenCalled();
+  });
+});
+
+describe("worker: taking over from a version that showed its own page first", () => {
+  const window = (at) => ({ url: `${origin}${at}`, navigate: vi.fn(async () => {}) });
+  const moved = () => open.filter((w) => w.navigate.mock.calls.length).map((w) => w.navigate.mock.calls[0][0].slice(origin.length));
+  const over = async (opts, took = 0) => {
+    boot(opts); await fire("install");
+    if (took) { const then = Date.now() + took; vi.spyOn(Date, "now").mockReturnValue(then); }
+    try { await fire("activate"); } finally { vi.restoreAllMocks(); }
+  };
+  const viewer = { version: "v2", precache: ["/index.html"] };
+
+  it("whoever has a trip open in it is taken to this one, and nobody else is touched", async () => {
+    await caches.open("itineris-viewer-shell-b79291e5c892");
+    open = [window("/g/abc123abc123"), window("/my-trip#4"), window("/creator/")];
+    await over(viewer);
+    expect(moved()).toEqual(["/g/abc123abc123", "/my-trip#4"]);
+  });
+  it("not when it took so long that they are in the middle of something", async () => {
+    await caches.open("itineris-viewer-shell-b79291e5c892");
+    open = [window("/g/abc123abc123")];
+    await over(viewer, 12_000);
+    expect(moved()).toEqual([]);
+  });
+  it("only that once: after that a release is there without it", async () => {
+    await caches.open("itineris-viewer-shell-live-v1");
+    open = [window("/g/abc123abc123")];
+    await over(viewer);
+    expect(moved()).toEqual([]);
+  });
+  it("a browser that cannot do it does without", async () => {
+    await caches.open("itineris-viewer-shell-b79291e5c892");
+    open = [{ url: `${origin}/`, navigate: async () => { throw new Error("NotSupportedError"); } }];
+    await over(viewer);
+    expect(sw.clients.claim).toHaveBeenCalled();
+  });
+
+  // In the creator there may be a caption half typed.
+  const creator = { app: "creator", version: "v2", precache: ["/creator/index.html"], indexUrl: "/creator/index.html", scope: "/creator/", dataPrefixes: [], apiPaths: ["/creator/api/me"], asksFirst: "/creator/api/me" };
+  const dated = (s) => new Response("x", { headers: { date: new Date(Date.now() - s * 1000).toUTCString() } });
+  it.each([
+    ["opened two seconds ago, and moved on", 2, ["/creator/"], ["/creator/"]],
+    ["opened five minutes ago, and left alone", 300, ["/creator/"], []],
+    ["two of them open, and both left alone", 2, ["/creator/", "/creator/#galleries"], []],
+    ["nothing to tell how long it has been open, and left alone", null, ["/creator/"], []],
+  ])("the creator: %s", async (_, ago, at, expected) => {
+    network = () => dated(0);
+    await caches.open("itineris-creator-shell-e5c5300c0c78");
+    if (ago !== null) await (await caches.open("itineris-creator-data")).put("/creator/api/me", dated(ago));
+    open = at.map(window);
+    await over(creator);
+    expect(moved()).toEqual(expected);
+  });
+  it("the creator: opened just now on a line that took its time, and left alone", async () => {
+    network = () => dated(0);
+    await caches.open("itineris-creator-shell-e5c5300c0c78");
+    await (await caches.open("itineris-creator-data")).put("/creator/api/me", dated(4));
+    open = [window("/creator/")];
+    await over(creator, 7000);
+    expect(moved()).toEqual([]);
   });
 });
 
@@ -67,12 +136,41 @@ describe("worker: serving", () => {
     boot({ version: "v2", precache: ["/index.html", "/assets/index-2.js"], keep: ["/index.html", "/assets/index-2.js", "/assets/maplibre-x.js"] });
     await fire("install"); await fire("activate"); fetched = [];
   });
-  it("pages come from the cached shell without touching the network", async () => {
-    const res = await request("/g/abc123abc123", { mode: "navigate" });
-    expect(await body(res)).toBe("net:/index.html");
-    expect(fetched).toEqual([]);
-    const data = await request("/data/galleries/abc123abc123.json", { mode: "navigate" });   // a JSON URL typed into the bar is still the app
-    expect(await body(data)).toBe("net:/index.html");
+  const visit = async (at = "/g/abc123abc123") => body(await request(at, { mode: "navigate" }));
+  it("a page is what the server says now, so a release is there on the very next visit", async () => {
+    network = () => new Response("the next version");
+    expect(await visit()).toBe("the next version");
+  });
+  it("with no network it is the page that is kept, whichever was asked for", async () => {
+    network = () => { throw new TypeError("Failed to fetch"); };
+    expect(await visit()).toBe("net:/index.html");
+    expect(await visit("/some-trip")).toBe("net:/index.html");
+  });
+  it("and on a line too slow to wait for, after two seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      network = () => new Promise((done) => setTimeout(() => done(new Response("at last")), 60_000));
+      let shown = null; visit().then((t) => (shown = t));
+      await vi.advanceTimersByTimeAsync(1900); expect(shown).toBeNull();
+      await vi.advanceTimersByTimeAsync(200); expect(shown).toBe("net:/index.html");
+    } finally { vi.useRealTimers(); }
+  });
+  it("with nothing kept there is nothing to do but wait", async () => {
+    await caches.delete("itineris-viewer-shell-live-v2");       // the phone needed the room
+    vi.useFakeTimers();
+    try {
+      network = () => new Promise((done) => setTimeout(() => done(new Response("at last")), 5000));
+      let shown = null; visit().then((t) => (shown = t));
+      await vi.advanceTimersByTimeAsync(5100); expect(shown).toBe("at last");
+    } finally { vi.useRealTimers(); }
+  });
+  it("a server between two versions is not shown to anybody; what it does say is", async () => {
+    network = () => new Response("Bad gateway", { status: 502 });
+    expect(await visit()).toBe("net:/index.html");
+    network = () => new Response("not here", { status: 404 });
+    expect(await visit()).toBe("not here");
+    network = () => ({ status: 0, type: "opaqueredirect", text: async () => "elsewhere" });   // the browser follows it
+    expect(await visit()).toBe("elsewhere");
   });
   it("hashed assets missing from the shell cache are fetched once and kept in the shared asset cache", async () => {
     expect(await body(await request("/assets/maplibre-x.js"))).toBe("net:/assets/maplibre-x.js");

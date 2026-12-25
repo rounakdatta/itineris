@@ -688,14 +688,17 @@ app.get(BASE, (c) => c.redirect(`${BASE}/`));
 // Bookmarks and the PWA people already installed still point at /admin.
 app.all("/admin", (c) => c.redirect(`${BASE}/`, 301));
 app.all("/admin/*", (c) => c.redirect(c.req.path.replace(/^\/admin/, BASE) + (new URL(c.req.url).search || ""), 301));
-// The worker script itself must be revalidated on every check or updates lag.
-app.use(`${BASE}/sw.js`, async (c, next) => { await next(); c.res.headers.set("Cache-Control", "no-cache"); });
-app.use(`${BASE}/manifest.webmanifest`, async (c, next) => { await next(); c.res.headers.set("Content-Type", "application/manifest+json"); c.res.headers.set("Cache-Control", "no-cache"); });
+// How long a file is good for, said for every one of them. Told nothing, a
+// browser goes by the file's age: 0.26.0's page was three months old, so good for
+// nine days more, and the worker of 0.27.0 was handed it as its own.
+const lasts = (c) => c.header("Cache-Control", c.req.path.startsWith(`${BASE}/assets/`) ? "public, max-age=31536000, immutable" : "no-cache");
+app.use(`${BASE}/manifest.webmanifest`, async (c, next) => { await next(); c.res.headers.set("Content-Type", "application/manifest+json"); });
 // The page says its own address in the picture it offers a chat, which is the
 // one place an address has to be written out in full.
-const page = async (c) => c.html((await readFile(path.join(UI_DIR, "index.html"), "utf8")).replaceAll("__SITE__", escapeHtml(redirectUriFor(c.req, PUBLIC_URL, ""))));
+const page = async (c) => { lasts(c); return c.html((await readFile(path.join(UI_DIR, "index.html"), "utf8")).replaceAll("__SITE__", escapeHtml(redirectUriFor(c.req, PUBLIC_URL, "")))); };
 app.get(`${BASE}/`, page);
-app.use(`${BASE}/*`, serveStatic({ root: UI_DIR, rewriteRequestPath: (p) => p.replace(new RegExp(`^${BASE}`), "") || "/" }));
+app.use(`${BASE}/*`, serveStatic({ root: UI_DIR, rewriteRequestPath: (p) => p.replace(new RegExp(`^${BASE}`), "") || "/", onFound: (_, c) => lasts(c) }));
+app.get(`${BASE}/assets/*`, (c) => c.notFound());   // of another version: the page in its place would be kept as a script
 app.get(`${BASE}/*`, page);
 app.use("/media/*", serveStatic({ root: DATA_DIR }));
 app.use("/data/*", serveStatic({ root: DATA_DIR }));
