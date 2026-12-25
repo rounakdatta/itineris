@@ -12,6 +12,12 @@ import { isVideo, probe, posterFrame, transcode, videoTime, MAX_VIDEO_SECONDS, V
 sharp.concurrency(1);
 sharp.cache(false);
 
+// Anybody with a Google account can send a file here, so what opens one is kept
+// short: what cameras and phones write. Left to itself sharp also reads SVG,
+// which is a program for drawing a picture more than it is a picture.
+sharp.block({ operation: ["VipsForeignLoad"] });
+sharp.unblock({ operation: ["Jpeg", "Png", "Webp", "Heif", "Nsgif", "Tiff"].map((kind) => `VipsForeignLoad${kind}`) });
+
 export const LARGE = 1600;
 export const MEDIUM = 960;   // what a phone actually displays; a quarter of the bytes of LARGE
 export const THUMB = 400;

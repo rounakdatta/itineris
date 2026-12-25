@@ -83,15 +83,20 @@ export function videoTime(probe) {
   return { t: utcToLocal(utcMs, "UTC"), tz: "unknown" };
 }
 
+// Files with the picture in them. Left to itself ffmpeg also takes a playlist or
+// a list of files for a video, whatever it is called, and goes and opens what is
+// written there: a way for a stranger to have it read something else.
+const AS_FILE = ["-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,avi,mpegts,mpeg,asf"];
+
 export async function probe(file) {
-  const { stdout } = await run("ffprobe", ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", file], { timeout: 60_000 });
+  const { stdout } = await run("ffprobe", ["-v", "error", ...AS_FILE, "-print_format", "json", "-show_format", "-show_streams", file], { timeout: 60_000 });
   return parseProbe(JSON.parse(stdout.toString("utf8")));
 }
 
 // One frame as PNG (a second in, or the first frame of a very short clip).
 export async function posterFrame(file, duration) {
   const at = duration && duration > 1.5 ? 1 : 0;
-  const { stdout } = await run("ffmpeg", ["-v", "error", "-ss", String(at), "-i", file, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"], { timeout: 120_000 });
+  const { stdout } = await run("ffmpeg", ["-v", "error", "-ss", String(at), ...AS_FILE, "-i", file, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"], { timeout: 120_000 });
   if (!stdout.length) throw new Error("could not extract a poster frame");
   return stdout;
 }
@@ -101,7 +106,7 @@ export async function posterFrame(file, duration) {
 // limited to two threads: this shares a small box with everything else.
 export async function transcode(file, out, { maxEdge = VIDEO_MAX_EDGE } = {}) {
   const vf = `scale='if(gte(iw,ih),min(${maxEdge},iw),-2)':'if(gte(iw,ih),-2,min(${maxEdge},ih))',format=yuv420p`;
-  const args = ["-v", "error", "-y", "-i", file, "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-profile:v", "high", "-level", "4.1",
+  const args = ["-v", "error", "-y", ...AS_FILE, "-i", file, "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-profile:v", "high", "-level", "4.1",
     "-movflags", "+faststart", "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-threads", "2", out];
   try { await run("nice", ["-n", "10", "ffmpeg", ...args]); }
   catch (e) { if (/^nice: /.test(e.message)) await run("ffmpeg", args); else throw e; }

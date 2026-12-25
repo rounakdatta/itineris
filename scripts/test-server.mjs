@@ -334,6 +334,19 @@ try {
         ok("...shot when the file says, in the zone of where it says", vid.t === "2026-03-14T08:40:12+08:00" && vid.tz === "gps" && vid.lat === 1.2807 && vid.lng === 103.8504, `${vid.t} ${vid.tz} ${vid.lat},${vid.lng}`);
         const again = await s1.upload([["clip.mp4", await readFile(clip)]]);
         ok("the same clip again is a duplicate, not a second transcode", again.body.created.length === 0 && again.body.duplicates[0]?.id === vid.id);
+        // To ffmpeg a playlist is a video too, and so is a list of files, whatever it
+        // is called, and it goes and opens what is written there.
+        const pose = async (name, text) => {
+          const fd = new FormData(); fd.append("files", new Blob([text], { type: "video/mp4" }), name);
+          return j(await fetch(`${s1.BASE}/creator/api/upload`, { method: "POST", headers: H, body: fd }));
+        };
+        const seen = (await readdir(path.join(d1, path.dirname(vid.media.original)))).length;
+        const posing = [
+          await pose("list.mp4", `ffconcat version 1.0\nfile ${path.basename(vid.media.original)}\n`),
+          await pose("list.m3u8", `#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n${path.join(d1, vid.media.original)}\n#EXT-X-ENDLIST\n`),
+        ];
+        ok("a list of other files posing as a video is refused, and nothing it names is opened", posing.every((r) => r.status === 422 && !r.body.created.length && /whitelist/.test(r.body.errors[0].error)), JSON.stringify(posing.map((r) => [r.status, r.body.created?.length, r.body.errors?.[0]?.error?.slice(0, 90)])));
+        ok("...and leaves nothing behind", (await readdir(path.join(d1, path.dirname(vid.media.original)))).length === seen);
         await s1.api("PATCH", `/creator/api/galleries/${gid}`, { add: [vid.id] });
         const pubV = (await readJson(path.join(d1, "data", "galleries", `${gid}.json`))).moments.find((m) => m.id === vid.id);
         ok("...published with type, poster and duration, never the original", pubV?.media.type === "video" && pubV.media.poster && pubV.media.duration && !pubV.media.original, JSON.stringify(pubV?.media));

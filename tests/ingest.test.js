@@ -43,3 +43,19 @@ describe("the original that was kept", () => {
     expect(await readdir(path.join(dir, "originals", uid))).toHaveLength(1);
   });
 });
+
+describe("what is opened at all", () => {
+  it("every kind of photo a camera or a phone writes", async () => {
+    const plain = sharp({ create: { width: 80, height: 60, channels: 3, background: "#2a6" } });
+    for (const kind of ["jpeg", "png", "webp", "avif", "gif", "tiff"]) {
+      expect(await add(await plain.clone()[kind]().toBuffer(), `a.${kind}`), kind).toMatchObject({ media: { type: "photo", w: 80, h: 60 } });
+    }
+  });
+
+  // An SVG is instructions, read by a library that has been talked into worse.
+  it("...and not a drawing that calls itself one", async () => {
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60"><rect width="80" height="60"/></svg>');
+    for (const name of ["a.svg", "a.jpg"]) await expect(add(svg, name), name).rejects.toThrow(/unsupported image/);
+    expect(await readdir(dir)).toEqual([]);
+  });
+});
