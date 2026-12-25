@@ -37,8 +37,10 @@ export async function serveLikeProduction({ dir, dataDir, port, creator, config 
     // does not exist anywhere. Deliberately anonymous: a visitor is not signed
     // in, and the creator app itself is reached through the auth proxy.
     .replace("location / {", `location /creator/ {\n        proxy_pass http://127.0.0.1:${creator};\n        proxy_set_header Host $http_host;\n        proxy_set_header X-Forwarded-For $remote_addr;\n    }\n\n    location / {`));
-  const temp = ["client_body", "proxy", "fastcgi", "uwsgi", "scgi"].map((t) => `${t}_temp_path ${at("tmp")};`).join(" ");
-  writeFileSync(at("conf/nginx.conf"), `pid ${at("nginx.pid")};\nerror_log ${at("logs/error.log")};\nevents {}\nhttp {\n  include ${mime};\n  access_log ${at("logs/access.log")};\n  ${temp}\n  include ${at("conf/default.conf")};\n}\n`);
+  // The image's own main file, with this folder for the pod's.
+  writeFileSync(at("conf/nginx.conf"), readFileSync(path.join(ROOT, "nginx/nginx.conf"), "utf8")
+    .replaceAll(" /tmp/", ` ${at("tmp")}/`).replaceAll("/var/log/nginx", at("logs"))
+    .replace("/etc/nginx/mime.types", mime).replace("/etc/nginx/conf.d/*.conf", at("conf/default.conf")));
   let running = null;
   const nginx = {
     url, docroot: at("docroot"),

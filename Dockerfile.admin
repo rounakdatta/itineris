@@ -21,7 +21,7 @@ COPY --from=builder /app/dist-admin ./dist-admin
 # The same seed the public image carries (library + demo gallery + media), so
 # a fresh volume is brought up identically whichever pod gets there first.
 COPY --from=builder /app/seed ./seed
-# uid 101 = the nginx-unprivileged user. Both containers share one volume, and
+# uid 101 = the nginx user of the other image. Both containers share one volume, and
 # matching uids means each can read what the other wrote without games.
 RUN addgroup -g 101 -S itineris && adduser -S -u 101 -G itineris -h /app itineris
 USER 101

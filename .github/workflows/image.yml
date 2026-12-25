@@ -113,6 +113,13 @@ jobs:
           tags: ${{ steps.meta-admin.outputs.tags }}
           labels: ${{ steps.meta-admin.outputs.labels }}
 
+      # Before the chart, because the chart is what a release is installed from.
+      - name: The images themselves
+        env:
+          SITE: ${{ steps.meta.outputs.tags }}
+          CREATOR: ${{ steps.meta-admin.outputs.tags }}
+        run: node scripts/test-images.mjs "$(head -1 <<< "$SITE")" "$(head -1 <<< "$CREATOR")"
+
       - name: Push Helm chart to GHCR
         if: github.event_name != 'pull_request'
         run: |

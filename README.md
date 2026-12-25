@@ -58,6 +58,7 @@ The demo trip is generated, not committed: `dev`, `build` and `test` all run
 npm test             # vitest + jsdom
 npm run test:server  # the API, on a fresh, a legacy and an existing volume
 npm run test:previews  # what a chat reads off a link, through a real nginx
+npm run test:images -- <site image> <creator image>  # the images as the chart starts them; needs docker
 npm run test:e2e     # both apps in a real browser, with a picture of every screen
 npm run test:e2e -- first pinch  # or only the parts named; scripts/e2e/ has them
 npm run check:live   # production, then again with the network unreachable

@@ -8,15 +8,20 @@ RUN npm ci --no-audit --no-fund
 COPY . .
 RUN npm run build
 
-# Stage 2: serve it. nginx-unprivileged runs as uid 101, listens on 8080 and
-# keeps its pid file and every *_temp_path under /tmp -- which is what lets the
-# chart run this with a read-only root filesystem and every capability dropped.
-FROM nginxinc/nginx-unprivileged:1.28-alpine
+# Stage 2: serve it, as uid 101 on 8080, writing nothing outside /tmp (see
+# nginx/nginx.conf) -- which is what lets the chart run this with a read-only root
+# filesystem and every capability dropped.
+# `stable`, not a number: it was pinned to 1.28, which stopped getting fixes when
+# 1.30 came out, and nothing said so. And nginx's own image, because the
+# unprivileged one built from it can be three security releases behind.
+FROM nginx:stable-alpine
 LABEL org.opencontainers.image.source="https://github.com/rounakdatta/itineris"
+COPY nginx/nginx.conf /etc/nginx/nginx.conf
 COPY nginx/default.conf /etc/nginx/conf.d/default.conf
 COPY nginx/security-headers.conf /etc/nginx/security-headers.conf
 COPY --from=builder /app/dist /usr/share/nginx/html
 # The private half of the seed, OUTSIDE the served root: the chart's
 # initContainer copies it onto a fresh volume so the admin finds a library.
 COPY --from=builder /app/seed/library /seed/library
+USER 101
 EXPOSE 8080
