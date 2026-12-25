@@ -23,5 +23,7 @@ COPY --from=builder /app/dist /usr/share/nginx/html
 # The private half of the seed, OUTSIDE the served root: the chart's
 # initContainer copies it onto a fresh volume so the admin finds a library.
 COPY --from=builder /app/seed/library /seed/library
+# What Alpine has fixed since the base image was made.
+RUN apk upgrade --no-cache
 USER 101
 EXPOSE 8080

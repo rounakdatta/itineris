@@ -56,6 +56,8 @@ async function startServer({ port, dataDir, seedDir = "seed", env = {} }) {
   return { server, BASE, api, upload, log: () => log };
 }
 
+const stopped = (server) => new Promise((r) => { server.once("exit", r); server.kill(); });
+
 // A stand-in for Places API (New) Text Search: a place 30 m from the bias
 // centre (or nothing, or a refusal, depending on the name); records every ask.
 const placesLog = [];
@@ -380,8 +382,8 @@ try {
         says.writeUInt32BE(1, table("stsz"));
         const listed = await pose("one.mp4", says);
         ok("a video that asks for more memory than there is does not open, and that is all", listed.status === 422 && !listed.body.created.length && s1.server.exitCode === null && (await fetch(`${s1.BASE}/creator/healthz`)).status === 200, JSON.stringify(listed.body).slice(0, 300));
-        // One from before 0.27, for the restart further down.
-        await writeFile(path.join(d1, cut.media.src), await readFile(clip));
+        // One from before 0.27, for the restarts further down.
+        await cp(clip, path.join(root, "told.mp4"));
         told = path.join(d1, cut.media.src);
       }
     }
@@ -443,7 +445,7 @@ try {
     ok("server reports existing", s3.log().includes("(existing)"));
     ok("stale public gallery file removed on boot", !(await exists(path.join(d1, "data", "galleries", "stale.json"))));
     ok("library intact: 20 seed + a + b + d + the pinned upload", (await s3.api("GET", "/creator/api/moments")).body.length === 24 + (told ? 1 : 0), String((await s3.api("GET", "/creator/api/moments")).body.length));
-  } finally { s3.server.kill(); }
+  } finally { await stopped(s3.server); }
 
   // =========================================================================
   console.log("--- 0.4 volume: photos without a 960px copy get one on boot ---");
@@ -454,6 +456,7 @@ try {
   for (const m of lib) if (m.media.type === "photo" && m.media.medium) await rm(path.join(d1, m.media.medium));
   // ...and what she uploaded, one of them in a gallery, was in a folder named
   // after her address.
+  if (told) await cp(path.join(root, "told.mp4"), told);
   const shelf = lib.map((m) => m.media.src.split("/")).find((p) => p.length === 3)[1], hers = `media/${MINE}/`;
   await rename(path.join(d1, "media", shelf), path.join(d1, "media", MINE));
   await writeFile(mine(d1, "moments.json"), (await readFile(mine(d1, "moments.json"), "utf8")).replaceAll(`media/${shelf}/`, hers));

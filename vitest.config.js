@@ -12,6 +12,9 @@ export default defineConfig({
   // Same define as vite.config.js: the app stamps its version into the DOM.
   define: { __APP_VERSION__: JSON.stringify(version) },
   test: {
+    // Five seconds is a fast disk and nobody else on it. On a busy one the tests that
+    // write a few hundred files took longer, and failed for that alone.
+    testTimeout: 30_000,
     environment: "jsdom",
     setupFiles: ["tests/setup.js"],
     include: ["tests/**/*.test.js"],

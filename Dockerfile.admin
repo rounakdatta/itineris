@@ -24,6 +24,10 @@ COPY --from=builder /app/seed ./seed
 # uid 101 = the nginx user of the other image. Both containers share one volume, and
 # matching uids means each can read what the other wrote without games.
 RUN addgroup -g 101 -S itineris && adduser -S -u 101 -G itineris -h /app itineris
+# What Alpine has fixed since the base image was made; after the group, whose number a
+# package may take otherwise. And without npm, which nothing here runs any more, and
+# which brings packages with holes of their own.
+RUN apk upgrade --no-cache && rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn* /opt/yarn*
 USER 101
 ENV ITINERIS_PORT=8080 \
     ITINERIS_DATA_DIR=/srv/itineris \
