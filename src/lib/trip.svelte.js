@@ -25,6 +25,16 @@ class Trip {
   view = $state("map");     // "map" | "wall"
   focusId = $state(null);   // moment the map is centred on
   storyIndex = $state(-1);  // -1 means the story viewer is closed
+  // The last photo has just played out. The map comes back with the whole trip
+  // on it, and this is when somebody most wants to pass it on or go again.
+  finished = $state(false);
+  // The place a pointer is resting on in the itinerary, so its pin can answer.
+  nearKey = $state(null);
+  // The camera is somewhere other than on the whole trip, so there is a way
+  // back to offer.
+  away = $state(false);
+  // The photo before this one, for the walk "Next stop" draws.
+  cameFrom = null;
 
   loaded = $derived(this.status === "ready");
 
@@ -47,6 +57,8 @@ class Trip {
   // Everything that belongs to no place: no pin can carry it, so the brand mark
   // does, as one story the way an account's own story works.
   loose = $derived(this.visibleMoments.filter(isLoose));
+  // The order pressing play goes in.
+  storyOrder = $derived(this.storyPlaces.flatMap((g) => g.moments));
   storyGroup = $derived(this.storyMoment ? (this.storyPlaces.find((g) => g.moments.some((m) => m.id === this.storyMoment.id))?.moments ?? [this.storyMoment]) : []);
   storyPos = $derived(this.storyMoment ? this.storyGroup.findIndex((m) => m.id === this.storyMoment.id) : -1);
   storyPlace = $derived(this.storyMoment ? placeKey(this.storyMoment) : null);
@@ -54,6 +66,9 @@ class Trip {
   // stop"): the viewer shrinks to show the map travelling to the new pin, and
   // the map may dress that pin up meanwhile.
   handoff = $state(false);
+  // ...and how far down the page the postcard and its signboard reach, so the
+  // map can show the walk in what is left.
+  handoffClear = 0;
 
   // Which gallery to show comes from the URL: /g/<token>, or whatever
   // data/home.json nominates for "/". The full library is never fetched --
@@ -115,6 +130,7 @@ class Trip {
     if (i >= 0) {
       this.storyIndex = i;
       this.focusId = id;
+      this.finished = false;
     }
   }
 
@@ -122,10 +138,19 @@ class Trip {
     this.storyIndex = -1;
   }
 
+  // Closing because there was nothing left to show, which is not the same as
+  // closing because somebody had seen enough.
+  finishStory() {
+    this.closeStory();
+    this.focusId = null;
+    this.finished = true;
+  }
+
   // Returns false when there is nowhere left to go, so the viewer can close itself.
   step(delta) {
     const target = this.upcoming(delta)[0] ?? null;
     if (!target) return false;
+    this.cameFrom = this.storyMoment;
     this.storyIndex = this.visibleMoments.indexOf(target);
     this.focusId = target.id;
     return true;

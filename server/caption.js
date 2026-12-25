@@ -96,6 +96,11 @@ export function validateStyle(raw) {
 // The style half of a stored caption ({ text, ...style } -> { ...style }).
 export const styleOf = ({ text, ...style }) => style;   // eslint-disable-line no-unused-vars
 
+// How the list is stored: `caption` and `captionStyle` stay in step with its
+// first entry, for everything that has room for one line of text -- alt text,
+// list titles, a phone still running an older bundle.
+export const mirror = (captions) => ({ captions, caption: captions[0]?.text ?? "", captionStyle: captions[0] ? styleOf(captions[0]) : null });
+
 // Every caption on a moment, in paint order, whatever shape it was stored in:
 // the `captions` list when there is one, else the single `caption` +
 // `captionStyle` that 0.13.0 wrote.

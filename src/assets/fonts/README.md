@@ -1,6 +1,16 @@
-Caption faces, bundled so a caption looks the same on every phone and offline.
-Licence texts are alongside: SIL Open Font License 1.1 for all but Permanent
-Marker, which is Apache License 2.0.
+The faces of the site and of the captions on its photos, bundled so that both
+look the same on every phone and offline. Licence texts are alongside: SIL Open
+Font License 1.1 for all but Permanent Marker, which is Apache License 2.0.
+
+The site itself is set in two, both from one family. Two weights are preloaded;
+the Latin Extended halves are only fetched for a name that needs them.
+
+| file | family | used for | licence | copyright |
+| --- | --- | --- | --- | --- |
+| `alegreyasans-{500,700,800}-{latin,latinext}.woff2` | Alegreya Sans 500, 700, 800 | everything | OFL | 2013 The Alegreya Sans Project Authors |
+| `alegreya-italic-latin.woff2` | Alegreya 400 italic | the one line about a trip | OFL | 2011 The Alegreya Project Authors |
+
+And these are what somebody can write on a photo in:
 
 | file | family | offered as | licence | copyright |
 | --- | --- | --- | --- | --- |
@@ -15,9 +25,9 @@ Marker, which is Apache License 2.0.
 | `shrikhand-latin.woff2` | Shrikhand 400 | Punchy | OFL | 2015 Jonny Pinhorn |
 | `amatic-latin.woff2` | Amatic SC 700 | Tall | OFL | 2015 The Amatic SC Project Authors |
 
-Latin subsets only (~250 KB in total, and no caption uses more than one). They
-are bundled rather than fetched from Google so there is nothing to ask a third
-party for; a caption downloads only the face it wears, and the service worker
+Latin subsets only (~210 KB in total, and no caption uses more than one). All
+of them are bundled rather than fetched from Google so there is nothing to ask a
+third party for; a caption downloads only the face it wears, and the service worker
 leaves them out of the install precache (`scripts/lib/sw-assets.mjs`) and keeps
 whichever ones get used.
 

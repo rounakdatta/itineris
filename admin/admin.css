@@ -1,38 +1,56 @@
-:root {
-  --bg: #0b0d10; --panel: #14181e; --line: rgba(255, 255, 255, 0.1);
-  --text: #e8eaed; --muted: #93a1b0; --accent: #7aa2f7; --danger: #ff6b6b; --ok: #4dd4ac;
-  color-scheme: dark;
+/* The creator's side of the same look (src/theme.css). Amber still means "this
+   way": a screen gets one sign, and it is the next thing to do. */
+@import "../src/theme.css";
+
+/* The one that finishes something: solid ink. */
+.btn.ink { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.btn.quiet { border-color: transparent; background: none; }
+.btn.alarm { color: var(--alarm); }
+.btn.small { min-height: 38px; padding: 0 12px; font-size: 15px; }
+.btn.small.square { width: 38px; padding: 0; }
+.btn[aria-pressed="true"], .btn.on { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+@media (hover: hover) {
+  .btn.ink:hover, .btn[aria-pressed="true"]:hover { background: color-mix(in srgb, var(--ink) 86%, var(--paper)); border-color: transparent; }
+  .btn.alarm:hover { border-color: var(--alarm); background: none; }
 }
-* { box-sizing: border-box; }
-html, body { margin: 0; background: var(--bg); color: var(--text); }
-body { font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; padding-bottom: env(safe-area-inset-bottom); }
-button, input, textarea { font: inherit; color: inherit; }
-button { cursor: pointer; }
-input, textarea {
-  width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
-  background: var(--bg); color: var(--text); outline: none;
+@media (pointer: coarse) { .btn.small { min-height: 42px; } .btn.small.square { width: 42px; } }
+
+/* A label over its field, and the same field everywhere. 17px keeps an iPhone
+   from zooming the page when one is touched. */
+.field { display: grid; gap: 5px; min-width: 0; font-weight: 700; font-size: 16px; line-height: 1.25; }
+.field .aside, .aside { color: var(--ink-2); font-weight: 500; font-size: 15px; }
+input:not([type="checkbox"], [type="range"], [type="file"]), textarea, select {
+  width: 100%; min-width: 0; min-height: 44px; margin: 0; padding: 9px 12px; border: 1px solid var(--edge); border-radius: 3px;
+  background: var(--paper); color: var(--ink); font: 500 17px/1.35 var(--sans); font-variant-numeric: lining-nums;
 }
-input:focus, textarea:focus { border-color: var(--accent); }
-.btn {
-  padding: 10px 16px; border-radius: 10px; border: 1px solid var(--line);
-  background: var(--panel); color: var(--text);
+textarea { display: block; resize: vertical; }
+::placeholder { color: var(--ink-2); opacity: 0.75; }
+input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 0; border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+input[aria-invalid="true"] { color: var(--alarm); }
+select {
+  appearance: none; padding-right: 34px; text-overflow: ellipsis;
+  background: var(--paper) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23788594' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 9.2 12 16l7-6.8'/%3E%3C/svg%3E") right 11px center / 15px no-repeat;
 }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #0b0d10; font-weight: 600; }
-.btn.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
-.btn:disabled { opacity: 0.5; cursor: default; }
-.muted { color: var(--muted); }
-.badge {
-  display: inline-block; font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase;
-  padding: 2px 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.1);
+option { background: var(--paper); color: var(--ink); }
+
+/* A box you tick, with the words beside it doing as well. */
+.tick { display: flex; align-items: flex-start; gap: 10px; font-weight: 500; font-size: 17px; line-height: 1.3; cursor: pointer; }
+.tick .aside { display: block; }
+input[type="checkbox"] {
+  appearance: none; flex: none; width: 21px; height: 21px; margin: 1px 0 0; border: 1.5px solid var(--edge); border-radius: 3px; background: var(--paper); cursor: pointer;
 }
-/* Reserved for something actually wrong. A photo with no caption is not a
-   fault, and using the warning colour for the ordinary state of a fresh
-   library meant nothing on this screen could raise its voice when it needed to. */
-.badge.warn { background: color-mix(in srgb, #ffb347 22%, transparent); color: #ffb347; }
-/* A count you can act on: tap it to see only those, tap again for all. */
-button.badge {
-  border: 1px solid var(--line); background: transparent; color: var(--muted);
-  cursor: pointer; font-family: inherit; line-height: 18px; transition: color 120ms, border-color 120ms, background 120ms;
+input[type="checkbox"]:checked { border-color: var(--ink); background: var(--ink) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fdfcf9' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.6 9.8 17.4 19 7'/%3E%3C/svg%3E") center / 17px no-repeat; }
+@media (prefers-color-scheme: dark) { input[type="checkbox"]:checked { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23101b28' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.6 9.8 17.4 19 7'/%3E%3C/svg%3E"); } }
+
+/* A word you can switch on: a filter, a tag, a route. */
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 38px; max-width: 100%; padding: 0 12px; border: 1px solid var(--edge); border-radius: 3px;
+  background: var(--paper); color: var(--ink); font: 700 15.5px/1.1 var(--sans); font-variant-numeric: lining-nums; white-space: nowrap;
 }
-button.badge:hover { color: var(--text); border-color: color-mix(in srgb, var(--text) 35%, transparent); }
-button.badge.on { background: color-mix(in srgb, var(--accent) 18%, transparent); border-color: var(--accent); color: var(--text); }
+.chip.on, .chip[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+@media (hover: hover) { .chip:not([aria-pressed="true"]):hover { background: var(--paper-2); } }
+
+.trouble { margin: 0; color: var(--alarm); font-weight: 700; }
+/* An address: the host is the same for everyone, the end of it is theirs. */
+.address { font: 500 17px/1.35 var(--sans); font-variant-numeric: lining-nums; overflow-wrap: anywhere; color: var(--ink-2); }
+.address b { color: var(--ink); font-weight: 800; }

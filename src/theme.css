@@ -1,0 +1,117 @@
+/* The look both apps share, taken from the mark: the navy ink the walker is
+   drawn in, and the amber of its backpack. Paper carries them by day; at night
+   the ink becomes the paper.
+
+   AMBER MEANS "THIS WAY", and nothing else: the thread between stops, a stop's
+   number, the next stop, the one button that starts something. Everything else
+   is ink on paper, so the photographs are the only other colour on the page. */
+
+@font-face { font-family: "Alegreya Sans"; font-weight: 500; font-display: swap; src: url("./assets/fonts/alegreyasans-500-latin.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2190-2193, U+2212, U+2215; }
+@font-face { font-family: "Alegreya Sans"; font-weight: 700; font-display: swap; src: url("./assets/fonts/alegreyasans-700-latin.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2190-2193, U+2212, U+2215; }
+@font-face { font-family: "Alegreya Sans"; font-weight: 800; font-display: swap; src: url("./assets/fonts/alegreyasans-800-latin.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2190-2193, U+2212, U+2215; }
+/* Hội An, Łódź, Şirince: fetched only by a page that has such a name on it. */
+@font-face { font-family: "Alegreya Sans"; font-weight: 500; font-display: swap; src: url("./assets/fonts/alegreyasans-500-latinext.woff2") format("woff2"); unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+1E00-1E9F, U+1EF2-1EFF; }
+@font-face { font-family: "Alegreya Sans"; font-weight: 700; font-display: swap; src: url("./assets/fonts/alegreyasans-700-latinext.woff2") format("woff2"); unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+1E00-1E9F, U+1EF2-1EFF; }
+@font-face { font-family: "Alegreya Sans"; font-weight: 800; font-display: swap; src: url("./assets/fonts/alegreyasans-800-latinext.woff2") format("woff2"); unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+1E00-1E9F, U+1EF2-1EFF; }
+/* Only for the one line somebody writes about their trip. */
+@font-face { font-family: "Alegreya"; font-style: italic; font-weight: 400; font-display: swap; src: url("./assets/fonts/alegreya-italic-latin.woff2") format("woff2"); }
+
+:root {
+  --paper: #fdfcf9;
+  --paper-2: #f4f1ea;      /* wells, hovers, a photo that has not arrived */
+  --rule: #e5e0d5;         /* a hairline between things */
+  --edge: #cdc6b7;         /* a hairline round something you can press */
+  --ink: #122438;
+  --ink-2: #566475;
+  --way: #fbad2f;          /* the backpack */
+  --way-2: #f09c1b;
+  --on-way: #122438;
+  --way-text: #9c4a07;     /* the same amber, dark enough to read on paper */
+  --thread: #b45309;       /* the walk between stops, on the map and in the list */
+  --alarm: #b3261e;
+  --lift: 0 1px 2px rgba(18, 36, 56, 0.12), 0 6px 22px rgba(18, 36, 56, 0.13);
+
+  --sans: "Alegreya Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --serif: "Alegreya", "Iowan Old Style", Georgia, serif;
+  --ease: cubic-bezier(.2, .8, .2, 1);
+
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #101b28;
+    --paper-2: #182636;
+    --rule: #26374a;
+    --edge: #40546b;
+    --ink: #eef1f4;
+    --ink-2: #a4b3c2;
+    --way-text: #fbb94d;
+    --thread: #fbad2f;
+    --alarm: #ff9d92;
+    --lift: 0 1px 2px rgba(0, 0, 0, 0.4), 0 6px 24px rgba(0, 0, 0, 0.45);
+    color-scheme: dark;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  /* Alegreya Sans has a small x-height: 16px here reads like 14px elsewhere. */
+  font: 500 16px/1.4 var(--sans);
+  /* Its own figures are old-style, which is right in a sentence and wrong in a
+     time, a distance or a count. */
+  font-variant-numeric: lining-nums;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+button, input, select, textarea { font: inherit; font-variant-numeric: inherit; color: inherit; }
+button { cursor: pointer; }
+a { color: inherit; }
+:focus-visible { outline: 2.5px solid var(--way-text); outline-offset: 2px; }
+.sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* The signpost. A board cut to a point, the way trail signs are: it always
+   means "go this way", so a page gets one. */
+.sign {
+  --point: 13px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 9px;
+  min-height: 44px; padding: 0 calc(var(--point) + 11px) 0 17px; border: 0;
+  background: var(--way); color: var(--on-way);
+  font: 800 18px/1.1 var(--sans); font-variant-numeric: lining-nums; text-decoration: none; white-space: nowrap;
+  clip-path: polygon(0 0, calc(100% - var(--point)) 0, 100% 50%, calc(100% - var(--point)) 100%, 0 100%);
+  transition: transform 180ms var(--ease), background 140ms;
+}
+/* It leans the way it points. */
+@media (hover: hover) { .sign:hover { transform: translateX(3px); background: var(--way-2); } }
+.sign:active { background: var(--way-2); }
+/* The point is a clip, and a clip eats an outline: the ring goes inside, and is
+   the sign's own shape rather than a box run through by the point. */
+.sign { position: relative; }
+.sign:focus-visible { outline: none; }
+.sign:focus-visible::after {
+  content: ""; position: absolute; inset: 4px; background: currentColor; pointer-events: none;
+  --in: calc(100% - var(--point)); clip-path: polygon(evenodd,
+    0 0, var(--in) 0, 100% 50%, var(--in) 100%, 0 100%, 0 0,
+    2.5px 2.5px, calc(var(--in) - 1.4px) 2.5px, calc(100% - 2.9px) 50%, calc(var(--in) - 1.4px) calc(100% - 2.5px), 2.5px calc(100% - 2.5px), 2.5px 2.5px);
+}
+.sign:disabled { opacity: 0.45; cursor: default; transform: none; }
+
+/* Every other button: a rule round some words. */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 44px; padding: 0 15px; border: 1px solid var(--edge); border-radius: 3px;
+  background: var(--paper); color: var(--ink); font: 700 16px/1.1 var(--sans); font-variant-numeric: lining-nums;
+  text-decoration: none; white-space: nowrap; transition: background 140ms, border-color 140ms;
+}
+@media (hover: hover) { .btn:hover { background: var(--paper-2); border-color: var(--ink-2); } }
+.btn:active { background: var(--paper-2); }
+.btn:disabled { opacity: 0.45; cursor: default; }
+.btn.square { width: 44px; padding: 0; flex: none; }
+.btn svg { flex: none; }
+
+.toast { box-shadow: var(--lift); }
+body > .toast { position: fixed; left: 50%; bottom: max(18px, env(safe-area-inset-bottom)); z-index: 100; translate: -50% 0; }
+
+@media (prefers-reduced-motion: reduce) { .sign, .btn { transition: none; } .sign:hover { transform: none; } }

@@ -7,6 +7,7 @@
 // air away and puts back exactly as much as the slot wants: tight for a 16 px
 // favicon, roomy for a home-screen tile, roomier still for Android's circular
 // mask. Outputs are committed, so a build never needs sharp for this.
+// (The picture on a link to the site is scripts/make-card.mjs.)
 import sharp from "sharp";
 import { writeFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
@@ -48,16 +49,6 @@ function ico(pngs) {
   return Buffer.concat([head, ...dir, ...body]);
 }
 
-// A share card: the mark on white, at ease, for whatever unfurls a gallery link.
-async function card(width, height) {
-  const art = await sharp(trimmed).resize({ height: Math.round(height * 0.56), fit: "inside" }).toBuffer();
-  const { width: aw, height: ah } = await sharp(art).metadata();
-  return sharp({ create: { width, height, channels: 4, background: WHITE } })
-    .composite([{ input: art, left: Math.round((width - aw) / 2), top: Math.round((height - ah) / 2) }])
-    .png({ compressionLevel: 9 })
-    .toBuffer();
-}
-
 const TIGHT = 0.06, ROOMY = 0.12, APPLE = 0.14, MASKABLE = 0.26;   // Android masks to a circle: keep the art inside the safe 80%
 const files = {
   "mark-96.png": await square(96, TIGHT),        // the top bar, beside the wordmark
@@ -69,10 +60,8 @@ const files = {
   "apple-touch-icon.png": await square(180, APPLE),
   "favicon.ico": ico([{ size: 16, data: await square(16, TIGHT) }, { size: 32, data: await square(32, TIGHT) }, { size: 48, data: await square(48, TIGHT) }]),
 };
-const viewerOnly = { "og-card.png": await card(1200, 630) };
 
 for (const dir of [path.join(ROOT, "public"), path.join(ROOT, "admin", "public")]) {
   mkdirSync(dir, { recursive: true });
   for (const [name, data] of Object.entries(files)) { writeFileSync(path.join(dir, name), data); console.log(`${path.relative(ROOT, path.join(dir, name))}  ${data.length} B`); }
 }
-for (const [name, data] of Object.entries(viewerOnly)) { writeFileSync(path.join(ROOT, "public", name), data); console.log(`public/${name}  ${data.length} B`); }

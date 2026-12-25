@@ -103,24 +103,6 @@ export function stopOrder(moments) {
   return order;
 }
 
-// The numbered stops as points, for the engine that draws from a source.
-export const stopsFC = (moments) => {
-  const order = stopOrder(moments);
-  const seen = new Set();
-  const features = [];
-  for (const s of stopsOf(moments)) {
-    if (seen.has(s.key)) continue;
-    seen.add(s.key);
-    features.push({
-      type: "Feature",
-      id: s.key,
-      properties: { key: s.key, n: order.get(s.key), label: String(order.get(s.key)) },
-      geometry: { type: "Point", coordinates: [s.lng, s.lat] },
-    });
-  }
-  return { type: "FeatureCollection", features };
-};
-
 // A leg per hop. Zero-length hops are dropped: two places that resolve to the
 // same spot would draw a dot on a dot and label it "0 m".
 //
@@ -151,21 +133,22 @@ export function legsOf(moments, walks = {}) {
   return legs;
 }
 
-// Halfway ALONG the path, by distance -- not the midpoint of the straight line,
-// which on a dog-leg route lands in the middle of a block the walk never went
-// near.
-export function midOf(path) {
+// A point some share of the way ALONG the path, by distance walked. Halfway is
+// where a leg's distance is written, which is not the middle of the straight
+// line: on a dog-leg route that lands in a block the walk never went near.
+export function pointAlong(path, share) {
   if (!path?.length) return { lat: 0, lng: 0 };
-  let total = 0;
   const seg = [];
+  let total = 0;
   for (let i = 1; i < path.length; i++) {
     const d = metresBetween({ lat: path[i - 1][1], lng: path[i - 1][0] }, { lat: path[i][1], lng: path[i][0] });
     seg.push(d); total += d;
   }
+  const want = total * Math.min(1, Math.max(0, share));
   let run = 0;
   for (let i = 0; i < seg.length; i++) {
-    if (run + seg[i] >= total / 2) {
-      const f = seg[i] > 0 ? (total / 2 - run) / seg[i] : 0;
+    if (run + seg[i] >= want) {
+      const f = seg[i] > 0 ? (want - run) / seg[i] : 0;
       const a = path[i], b = path[i + 1];
       return { lat: a[1] + (b[1] - a[1]) * f, lng: a[0] + (b[0] - a[0]) * f };
     }
@@ -174,43 +157,4 @@ export function midOf(path) {
   const last = path[path.length - 1];
   return { lat: last[1], lng: last[0] };
 }
-
-// One GeoJSON feature per leg, for the engine that draws from a source.
-export const legsFC = (legs) => ({
-  type: "FeatureCollection",
-  features: legs.map((l) => ({
-    type: "Feature",
-    id: l.id,
-    properties: { label: l.label, metres: Math.round(l.metres), routed: l.routed },
-    geometry: { type: "LineString", coordinates: l.path },
-  })),
-});
-
-// --- how the thread is drawn ------------------------------------------------
-// One identity for both engines, so a colour cannot be right on one map and
-// invisible on the other. White shipped once and scored a contrast ratio of
-// 1.1 against Google's real tiles -- the line was not faint, it was absent --
-// so this is measured, not chosen by eye. See tests/route.test.js, which holds
-// the basemap samples and fails anything that does not clear the floor.
-export const LEG_INK = "#b45309";      // deep amber: the one candidate that cleared 3.0 on every basemap
-export const LEG_CASING = "#ffffff";   // a rim, because contrast against the AVERAGE background is not contrast against all of it
-export const LEG_LABEL_INK = "#ffe8c7";
-
-// The backgrounds this has to survive, sampled off a real screenshot of the
-// deployed map (47% of it was the first of these) and off the dark style.
-export const BASEMAPS = {
-  googleLand: [240, 240, 240],
-  googleRoad: [255, 255, 255],
-  googlePark: [200, 225, 200],
-  googleWater: [170, 210, 230],
-  maplibreDark: [26, 29, 35],
-};
-
-const lin = (c) => { const v = c / 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
-const lumaOf = ([r, g, b]) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
-export const contrast = (a, b) => {
-  const l1 = lumaOf(a), l2 = lumaOf(b);
-  const [hi, lo] = l1 > l2 ? [l1, l2] : [l2, l1];
-  return (hi + 0.05) / (lo + 0.05);
-};
-export const rgbOf = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+export const midOf = (path) => pointAlong(path, 0.5);

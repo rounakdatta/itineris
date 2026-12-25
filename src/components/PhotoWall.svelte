@@ -1,88 +1,56 @@
 <script>
+  // A trip with nowhere to put its pins is still a trip: the photographs
+  // themselves, whole, laid out in rows, day by day.
   import { trip } from "../lib/trip.svelte.js";
-  import { clockOf, dayKey, dateLabel, mediaUrl } from "../lib/data.js";
+  import { clockOf, dayKey, mediaUrl, isVideo } from "../lib/data.js";
+  import { dayLabel } from "../lib/itinerary.js";
+  import TripHead from "./TripHead.svelte";
+  import FacetBar from "./FacetBar.svelte";
+  import Icon from "./Icon.svelte";
 
-  // Group by the photo's own local day, so the wall reads chronologically.
-  const groups = $derived(
-    trip.visibleMoments.reduce((acc, m) => {
-      const k = dayKey(m.t);
-      (acc[k] ??= []).push(m);
-      return acc;
-    }, {})
-  );
+  const days = $derived.by(() => {
+    const out = [];
+    for (const m of trip.visibleMoments) { const k = dayKey(m.t); if (out.at(-1)?.key !== k) out.push({ key: k, items: [] }); out.at(-1).items.push(m); }
+    return out;
+  });
+  const ratio = (m) => (m.media.w > 0 && m.media.h > 0 ? m.media.w / m.media.h : 0.75);
 </script>
 
 <div class="wall">
-  {#each Object.entries(groups) as [key, items] (key)}
-    <h2>{dateLabel(key)}<span>{key.slice(0, 4)}</span></h2>
-    <div class="grid">
-      {#each items as m (m.id)}
-        <!-- The picture is decorative (alt=""), so the button needs a name of
-             its own or a screen reader announces nothing but "button". -->
-        <button
-          class="cell"
-          onclick={() => trip.openStory(m.id)}
-          title={[m.place, m.caption].filter(Boolean).join(" — ")}
-          aria-label={`${clockOf(m.t)} ${m.place || m.caption || "photo"}`.trim()}
-        >
-          <img src={mediaUrl(m.media.thumb ?? m.media.src)} alt="" loading="lazy" />
-          {#if m.media.type === "video"}<span class="vid" aria-hidden="true">▶</span>{/if}
-          <span class="t">{clockOf(m.t)}</span>
-        </button>
-      {/each}
-    </div>
-  {/each}
-  {#if trip.visibleMoments.length === 0}
-    <p class="empty">Nothing matches this filter.</p>
-  {/if}
+  <div class="page">
+    <TripHead />
+    <FacetBar />
+    {#each days as day (day.key)}
+      <h2>{dayLabel(day.key)}</h2>
+      <div class="rows">
+        {#each day.items as m (m.id)}
+          <!-- The picture is decorative (alt=""), so the button needs a name of
+               its own or a screen reader announces nothing but "button". -->
+          <button class="cell" style:--ar={ratio(m)} onclick={() => trip.openStory(m.id)} aria-label={`${clockOf(m.t)} ${m.place || m.caption || "photo"}`.trim()}>
+            <img src={mediaUrl(m.media.medium ?? m.media.thumb ?? m.media.src)} alt="" loading="lazy" decoding="async" />
+            {#if isVideo(m.media)}<span class="vid" aria-hidden="true"><Icon name="play" size={13} /></span>{/if}
+          </button>
+        {/each}
+      </div>
+    {/each}
+    {#if trip.visibleMoments.length === 0}<p class="empty">Nothing matches this filter.</p>{/if}
+    <a class="btn mine" href="/creator/">Make my own</a>
+  </div>
 </div>
 
 <style>
-  .wall {
-    position: absolute;
-    inset: 0;
-    z-index: 10;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    background: var(--bg);
-    padding: calc(max(8px, env(safe-area-inset-top)) + 96px) 12px calc(72px + env(safe-area-inset-bottom));
-    -webkit-overflow-scrolling: touch;
-  }
-  h2 {
-    display: flex;
-    align-items: baseline;
-    gap: 10px;
-    margin: 22px 2px 10px;
-    font-size: 14px;
-    font-weight: 600;
-  }
-  h2 span { font-size: 11px; color: var(--muted); font-weight: 400; }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
-    gap: 6px;
-  }
-  .cell {
-    position: relative;
-    aspect-ratio: 3 / 4;
-    padding: 0;
-    border: 0;
-    border-radius: 8px;
-    overflow: hidden;
-    background: #14181e;
-    cursor: pointer;
-  }
-  .cell img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .cell:hover img { opacity: 0.85; }
-  .t {
-    position: absolute;
-    left: 6px;
-    bottom: 5px;
-    font-size: 10px;
-    color: #fff;
-    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
-    font-variant-numeric: tabular-nums;
-  }
-  .empty { color: var(--muted); padding: 40px 4px; }
-  .vid { position: absolute; right: 6px; top: 6px; width: 20px; height: 20px; border-radius: 50%; background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 9px; display: grid; place-items: center; }
+  .wall { grid-area: 1 / 1 / -1 / -1; overflow-y: auto; overscroll-behavior: contain; background: var(--paper); }
+  .page { max-width: 1180px; margin: 0 auto; padding: max(34px, env(safe-area-inset-top)) clamp(18px, 5vw, 56px) max(46px, env(safe-area-inset-bottom)); }
+  .page :global(nav) { margin-top: 22px; }
+  h2 { margin: 38px 0 12px; font-size: 20px; font-weight: 800; line-height: 1.2; }
+  /* Each photo grows by its own shape, so a row comes out one height with
+     nothing cropped; the invisible last item keeps a short row from stretching. */
+  .rows { --h: clamp(150px, 26vw, 270px); display: flex; flex-wrap: wrap; gap: 6px; }
+  .rows::after { content: ""; flex: 1000 1 0; height: 0; }
+  .cell { position: relative; flex: var(--ar) 1 calc(var(--ar) * var(--h)); aspect-ratio: var(--ar); padding: 0; border: 0; border-radius: 2px; background: var(--paper-2); overflow: hidden; }
+  .cell img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  @media (hover: hover) { .cell:hover img { filter: brightness(1.06) saturate(1.04); } }
+  .vid { position: absolute; right: 8px; bottom: 8px; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 2px; background: rgba(12, 20, 30, 0.72); color: #fff; }
+  .empty { color: var(--ink-2); padding: 40px 0; }
+  .mine { margin-top: 44px; }
 </style>

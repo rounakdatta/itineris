@@ -8,8 +8,10 @@
 // backoff and a wake-up on the browser's `online` event, until the server
 // confirms each one. A 401 means the tinyauth session expired: the queue pauses
 // and waits for a sign-in rather than burning retries. The server dedups by
-// content hash, so a retry after a lost response is harmless.
+// content hash and remembers what a photo was called here, so a retry after a
+// lost response is harmless, and known for what it is.
 import { readExif } from "./exif.js";
+import { merge, minus, over } from "./said.js";
 import { makeThumb } from "./thumbs.js";
 
 const DB = "itineris-admin", STORE = "outbox";
@@ -35,6 +37,7 @@ const getAll = () => withStore("readonly", (s) => s.getAll());
 const put = (item) => withStore("readwrite", (s) => s.put(item));
 const del = (id) => withStore("readwrite", (s) => s.delete(id));
 
+export const isOnline = () => (typeof navigator === "undefined" ? true : navigator.onLine !== false);
 // 2s, 4s, 8s ... capped at 5 minutes; a little jitter so two phones don't sync up.
 export const backoff = (attempts) => Math.min(2000 * 2 ** Math.max(0, attempts - 1), 5 * 60_000) * (0.85 + Math.random() * 0.3);
 
@@ -50,86 +53,142 @@ export function metaToSend(item) {
   if (m.place) out.place = m.place;
   if (m.tags?.length) out.tags = m.tags;
   if (m.galleries?.length) out.galleries = m.galleries;
-  if (m.locEdited && Number.isFinite(m.lat) && Number.isFinite(m.lng)) { out.lat = m.lat; out.lng = m.lng; if (m.mapsUrl) out.mapsUrl = m.mapsUrl; if (m.placeId) out.placeId = m.placeId; }
+  // Taken off the map by hand, it is sent as nowhere: left out, the server would
+  // find the spot in the file again and put it back.
+  if (m.locEdited) Object.assign(out, Number.isFinite(m.lat) && Number.isFinite(m.lng) ? { lat: m.lat, lng: m.lng, ...(m.mapsUrl ? { mapsUrl: m.mapsUrl } : {}), ...(m.placeId ? { placeId: m.placeId } : {}) } : { lat: null, lng: null });
   if (m.timeEdited && m.t) out.t = m.t;
   return out;
 }
 
+// Said about one that is waiting. `meta` is how it stands now, which is what
+// goes up with it; `said` is what somebody did by hand, for when the upload has
+// left already.
+function hear(it, tell) {
+  const what = tell(it);
+  if (!what) return false;
+  // Callers hand over Svelte's own state, which IndexedDB cannot store. This is
+  // JSON by construction, so this strips it safely.
+  const said = JSON.parse(JSON.stringify(what));
+  it.meta = { ...over(it.meta, said), locEdited: it.meta.locEdited || !!said.spot, timeEdited: it.meta.timeEdited || "t" in said };
+  it.said = merge(it.said, said);
+  return true;
+}
+
+// What the server has not heard about one that has just landed. A photo that was
+// here already keeps what it says and only learns where it goes, unless it is
+// this very one, from an earlier try whose answer got lost.
+function unheard(res, it, sent) {
+  const late = minus(it.said, sent);
+  if (res.created?.length) return late;
+  return res.duplicates[0].uploadId === it.id ? it.said ?? {} : late.into ? { into: late.into } : {};
+}
+
 export class Outbox {
-  constructor({ upload, now = () => Date.now(), isOnline = () => (typeof navigator === "undefined" ? true : navigator.onLine !== false) } = {}) {
+  constructor({ upload, now = () => Date.now(), isOnline: online = isOnline } = {}) {
     this.upload = upload;
     this.now = now;
-    this.isOnline = isOnline;
+    this.isOnline = online;
+    this.account = null;      // whose photos; set by start()
     this.items = [];
     this.blocked = false;     // 401/403: waiting for a sign-in
     this.flushing = false;
     this.ready = false;
+    this.reading = 0;         // picked, and still being read off the device
+    this.telling = new Set(); // what to say to those once they have been
     this.timer = null;
     this.current = null;
     this.listeners = new Set();
-    this.onUploaded = null;   // (result, item) => void
+    this.onUploaded = null;   // (result, item, what the server has not heard about it) => void
+    this.onRemoved = null;    // (item) => void. It may be halfway up, or there already
   }
 
   subscribe(fn) { this.listeners.add(fn); fn(this.snapshot()); return () => this.listeners.delete(fn); }
-  snapshot() { return { items: this.items.slice(), blocked: this.blocked, flushing: this.flushing, online: this.isOnline(), ready: this.ready }; }
+  snapshot() { return { items: this.items.slice(), blocked: this.blocked, flushing: this.flushing, online: this.isOnline(), ready: this.ready, reading: this.reading }; }
   emit() { const s = this.snapshot(); for (const fn of this.listeners) fn(s); }
 
   async init() {
-    const stored = await getAll();
+    // Somebody else's stay where they are until they sign in here again: sent
+    // now, they would turn up in the wrong person's library.
+    const stored = (await getAll()).filter((i) => !i.by || i.by === this.account);
     // Anything that was mid-upload when the page died goes back to waiting.
     this.items = stored.sort((a, b) => a.createdAt - b.createdAt).map((i) => ({ ...i, state: i.state === "uploading" ? "waiting" : i.state, progress: 0 }));
     this.ready = true;
     this.emit();
   }
 
-  // Wire the wake-ups and load what is already queued.
-  start(win = globalThis) {
-    win.addEventListener?.("online", () => { this.emit(); this.flush(); });
-    win.addEventListener?.("offline", () => this.emit());
-    win.document?.addEventListener?.("visibilitychange", () => { if (win.document.visibilityState === "visible") this.flush(); });
+  // Wire the wake-ups and load what they have queued already.
+  start(account, win = globalThis) {
+    this.account = account;
+    const back = () => { this.emit(); this.flush(); }, away = () => this.emit(), seen = () => { if (win.document.visibilityState === "visible") this.flush(); };
+    win.addEventListener?.("online", back); win.addEventListener?.("offline", away); win.document?.addEventListener?.("visibilitychange", seen);
+    this.unwire = () => { win.removeEventListener?.("online", back); win.removeEventListener?.("offline", away); win.document?.removeEventListener?.("visibilitychange", seen); };
     return this.init().then(() => this.flush());
   }
+  // What is on its way gets there; nothing else sets off.
+  stop() { this.ready = false; clearTimeout(this.timer); this.unwire?.(); }
 
   // `location` ({ lat, lng, name?, mapsUrl? }) places every photo of the batch
   // up front -- a shared Google Maps place, typically -- and wins over EXIF.
+  //
+  // Each photo shows up, and starts on its way, as soon as it has been read:
+  // forty from a phone take many seconds, and saying nothing until the last
+  // one was ready looked exactly like nothing having happened.
   async add(files, { galleries = [], location = null } = {}) {
-    const ids = [];
+    const ids = [], told = [];
     const placed = location && Number.isFinite(location.lat) && Number.isFinite(location.lng) ? location : null;
-    for (const file of files) {
-      const id = crypto.randomUUID();
-      const [exif, thumb] = await Promise.all([readExif(file).catch(() => ({})), makeThumb(file).catch(() => null)]);
-      const item = {
-        id, createdAt: this.now(), name: file.name, type: file.type, size: file.size, file, thumb, exif,
-        meta: {
-          caption: "", place: placed?.name ?? "", tags: [], galleries: JSON.parse(JSON.stringify([...galleries])),
-          lat: placed ? placed.lat : exif.lat ?? null, lng: placed ? placed.lng : exif.lng ?? null, mapsUrl: placed?.mapsUrl ?? null, placeId: placed?.placeId ?? null,
-          t: null, locEdited: !!placed, timeEdited: false,
-        },
-        state: "waiting", attempts: 0, nextAt: 0, error: null, progress: 0,
-      };
-      await put(item);
-      this.items.push(item);
-      ids.push(id);
-    }
+    const list = [...files];
+    let lost = 0;
+    this.telling.add(told);
+    this.reading += list.length;
     this.emit();
-    this.flush();
+    for (const file of list) {
+      const id = crypto.randomUUID();
+      try {
+        const [exif, thumb] = await Promise.all([readExif(file).catch(() => ({})), makeThumb(file).catch(() => null)]);
+        const item = {
+          id, by: this.account, createdAt: this.now(), name: file.name, type: file.type, size: file.size, file, thumb, exif,
+          meta: {
+            caption: "", place: placed?.name ?? "", tags: [], galleries: JSON.parse(JSON.stringify([...galleries])),
+            lat: placed ? placed.lat : exif.lat ?? null, lng: placed ? placed.lng : exif.lng ?? null, mapsUrl: placed?.mapsUrl ?? null, placeId: placed?.placeId ?? null,
+            t: null, locEdited: !!placed, timeEdited: false,
+          },
+          state: "waiting", attempts: 0, nextAt: 0, error: null, progress: 0,
+        };
+        await put(item);
+        this.items.push(item);
+        if (told.filter((tell) => hear(item, tell)).length) this.#keep(item).catch(() => { /* it goes up with them all the same */ });
+        ids.push(id);
+      } catch { lost += 1; }   // no room on the device: the rest still get their turn
+      this.reading -= 1;
+      this.emit();
+      this.flush();
+    }
+    this.telling.delete(told);
+    if (lost) throw new Error(`${lost === 1 ? "One of those" : `${lost} of those`} could not be kept on this device. It may be out of room.`);
     return ids;
   }
 
-  async updateMeta(id, meta) {
-    const it = this.items.find((i) => i.id === id);
-    if (!it) return;
-    // Callers hand us Svelte state proxies; IndexedDB cannot structured-clone
-    // a Proxy. Meta is JSON-shaped by construction, so this strips them safely.
-    it.meta = { ...it.meta, ...JSON.parse(JSON.stringify(meta)) };
-    await put(it);
+  // Onto the device, unless it has gone in the meantime: written back, it would
+  // be there again after a reload.
+  #keep(it) { return this.items.includes(it) ? put(it) : Promise.resolve(); }
+
+  // `tell`: what to say about each of them, or nothing (see said.js). All of
+  // them hear it at once, and the ones still being read as soon as they are
+  // ready. Told one by one, a gallery made of "all of these" went without the
+  // ones that were being read, or that landed in the meantime.
+  async say(tell) {
+    for (const told of this.telling) told.push(tell);
+    const heard = this.items.filter((it) => hear(it, tell));
     this.emit();
+    for (const it of heard) await this.#keep(it);
   }
 
   async remove(id) {
-    await del(id);
-    this.items = this.items.filter((i) => i.id !== id);
+    const it = this.items.find((i) => i.id === id);
+    this.items = this.items.filter((i) => i !== it);
+    if (it) this.onRemoved?.(it);
     this.emit();
+    await del(id);
     this.schedule();
   }
 
@@ -160,34 +219,40 @@ export class Outbox {
     try {
       let it;
       while ((it = this.nextItem())) {
-        if (!this.isOnline()) break;
+        if (!this.ready || !this.isOnline()) break;
         it.state = "uploading"; it.progress = 0; it.error = null;
         this.emit();
+        // What goes up is what has been said by now. Somebody may place it, name
+        // it or take it out of a gallery while it is on its way.
+        const sent = it.said;
         try {
           const res = await this.upload(it, (p) => { it.progress = p; this.emit(); });
           if (res?.created?.length || res?.duplicates?.length) {
+            // Handed over in one go, and only then off the device: words said in
+            // between had nobody to go to.
+            this.items = this.items.filter((x) => x !== it);
+            this.onUploaded?.(res, it, unheard(res, it, sent));
+            this.emit();
             await del(it.id);
-            this.items = this.items.filter((x) => x.id !== it.id);
-            this.onUploaded?.(res, it);
           } else {
             // The server looked at the file and said no (422 & co.). Retrying
             // the same bytes will not help; the user decides.
             it.state = "rejected";
             it.error = res?.errors?.[0]?.error ?? res?.error ?? "the server rejected this file";
-            await put(it);
+            await this.#keep(it);
           }
         } catch (e) {
           if (e?.status === 401 || e?.status === 403) {
             this.blocked = true;
             it.state = "waiting"; it.error = "signed out";
-            await put(it);
+            await this.#keep(it);
             break;
           }
           it.attempts += 1;
           it.state = "waiting";
-          it.error = e?.message ?? "network error";
+          it.error = e?.message ?? "network error"; it.status = e?.status ?? 0;
           it.nextAt = this.now() + backoff(it.attempts);
-          await put(it);
+          await this.#keep(it);
         }
         this.emit();
       }
@@ -202,7 +267,7 @@ export class Outbox {
   // the `online` event does it.
   schedule() {
     clearTimeout(this.timer);
-    if (this.blocked) return;
+    if (this.blocked || !this.ready) return;
     const waiting = this.items.filter((i) => i.state === "waiting");
     if (!waiting.length) return;
     const delay = Math.max(250, Math.min(...waiting.map((i) => i.nextAt)) - this.now());

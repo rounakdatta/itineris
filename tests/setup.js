@@ -12,31 +12,34 @@ afterEach(cleanup);
 vi.mock("maplibre-gl", () => {
   class Map {
     static instances = [];
-    constructor(opts) { this.options = opts; this.handlers = {}; this.sources = {}; this.filters = {}; this.camera = []; Map.instances.push(this); }
+    constructor(opts) { this.options = opts; this.handlers = {}; this.sources = {}; this.layers = []; this.styles = []; this.filters = {}; this.camera = []; this.removed = false; Map.instances.push(this); }
     getStyle() { return { sources: {} }; }
     on(ev, a, b) { const fn = b ?? a; (this.handlers[ev] ??= []).push(fn); if (ev === "load") queueMicrotask(() => fn()); return this; }
+    fire(ev, e) { (this.handlers[ev] ?? []).forEach((f) => f(e)); }
+    // A new style takes our sources and layers with it, as the real one does,
+    // and announces itself later.
+    setStyle(url, opts) { this.styles.push({ url, opts }); this.sources = {}; this.layers = []; queueMicrotask(() => this.fire("style.load")); }
     addControl() { return this; }
     addSource(id, src) { this.sources[id] = { data: src.data, setData: (d) => (this.sources[id].data = d) }; }
     getSource(id) { return this.sources[id]; }
-    addLayer() {}
+    addLayer(l) { this.layers.push(l); }
     setFilter(id, f) { this.filters[id] = f; }
     flyTo(o) { this.camera.push(["flyTo", o]); }
+    easeTo(o) { this.camera.push(["easeTo", o]); }
     fitBounds(b, o) { this.camera.push(["fitBounds", b, o]); }
     getZoom() { return 12; }
     getCanvas() { return { style: {} }; }
-    queryRenderedFeatures() { return []; }
-    remove() {}
+    remove() { this.removed = true; }
   }
   class NavigationControl {}
   class Marker {
-    constructor() { this.pos = null; this.handlers = {}; }
-    setLngLat(p) { this.pos = Array.isArray(p) ? { lng: p[0], lat: p[1] } : p; return this; }
+    constructor(opts = {}) { this.el = opts.element ?? null; this.pos = null; this.handlers = {}; }
+    setLngLat(p) { this.pos = Array.isArray(p) ? { lng: p[0], lat: p[1] } : p; if (this.el) this.el.at = this.pos; return this; }
     getLngLat() { return this.pos; }
-    addTo() { return this; }
-    remove() { return this; }
+    addTo(map) { if (this.el) map.options?.container?.append?.(this.el); return this; }
+    remove() { this.el?.remove(); return this; }
     on(ev, fn) { (this.handlers[ev] ??= []).push(fn); return this; }
   }
-  Map.prototype.easeTo = function (o) { this.camera.push(["easeTo", o]); };
   return { default: { Map, NavigationControl, Marker }, Map, NavigationControl, Marker };
 });
 vi.mock("maplibre-gl/dist/maplibre-gl.css", () => ({}));
@@ -53,3 +56,5 @@ if (typeof globalThis.ResizeObserver === "undefined") {
     disconnect() {}
   };
 }
+// jsdom has no window to scroll, and says so every time it is asked.
+globalThis.scrollTo = () => {};

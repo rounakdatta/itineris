@@ -3,16 +3,22 @@
   import { trip } from "./lib/trip.svelte.js";
   import { applyHash, syncHash } from "./lib/router.js";
   import { hasAnyCoords } from "./lib/data.js";
-  import { allSeen } from "./lib/seen.svelte.js";
+  import { galleryFromPath } from "../server/slug.js";
   import { views } from "./lib/views.svelte.js";
-  import MapView from "./components/MapView.svelte";
+  import { layout } from "./lib/layout.svelte.js";
+  import { here } from "./lib/here.svelte.js";
+  import { loadConfig, chooseMapEngine } from "./lib/config.js";
+  import { loadGoogleMaps } from "./lib/gmaps.js";
+  import TripMap from "./components/TripMap.svelte";
+  import MapTools from "./components/MapTools.svelte";
+  import TripHead from "./components/TripHead.svelte";
+  import Itinerary from "./components/Itinerary.svelte";
   import PhotoWall from "./components/PhotoWall.svelte";
   import FacetBar from "./components/FacetBar.svelte";
-  import Timeline from "./components/Timeline.svelte";
+  import Dock from "./components/Dock.svelte";
   import Story from "./components/Story.svelte";
-  import GoogleMapView from "./components/GoogleMapView.svelte";
-  import { loadConfig, chooseMapEngine } from "./lib/config.js";
-  import { here } from "./lib/here.svelte.js";
+  import ShareButton from "./components/ShareButton.svelte";
+  import Mark from "./components/Mark.svelte";
 
   let online = $state(typeof navigator === "undefined" ? true : navigator.onLine !== false);
   // Which map draws the gallery, decided once per page load from /config.json:
@@ -21,11 +27,23 @@
   // is downloaded for nothing.
   let config = $state(null);
   let engine = $state(null);
+  let map = $state(null);
+  let clear = $state(0);        // how much of the map's top the controls cover
   let routed = $state(false);   // the initial hash has been applied (see the URL effect below)
-  function useMapLibre(why) { if (why) console.warn("Google Maps unavailable, drawing with MapLibre:", why); engine = "maplibre"; trip.mapEngine = "maplibre"; }
+  function setEngine(name) { engine = name; trip.mapEngine = name; }
+  function mapFailed(e) {
+    if (engine === "google") { console.warn("Google Maps unavailable, drawing with MapLibre:", e?.message); setEngine("maplibre"); }
+    // No WebGL, or offline before the map was ever fetched. The photographs do
+    // not need a map to be looked at.
+    else { console.warn("No map on this device:", e?.message); trip.view = "wall"; }
+  }
 
   onMount(() => {
-    loadConfig().then((c) => { config = c; engine = chooseMapEngine(c, navigator.onLine !== false); trip.mapEngine = engine; });
+    loadConfig().then((c) => {
+      config = c; setEngine(chooseMapEngine(c, navigator.onLine !== false));
+      // The map itself waits for the gallery, but Google's script need not.
+      if (engine === "google" && galleryFromPath(location.pathname)) loadGoogleMaps({ key: c.googleMapsApiKey }).catch(() => { /* TripMap says so */ });
+    });
     trip.load().then(() => {
       // Nothing is published at "/" -- no home gallery. An empty world map and
       // a card saying "ask for one" is a dead end; the thing a stranger who
@@ -58,119 +76,66 @@
   $effect(() => {
     document.title = trip.title ? `${trip.title} · itineris` : "itineris";
   });
+
+  const mapped = $derived(trip.view === "map");
+  // Nothing under a story needs painting while it plays, except for the moment
+  // it steps back to show the walk to the next place.
+  const covered = $derived(trip.storyOpen && !trip.handoff);
+  const note = $derived(
+    !online ? "Offline" : trip.fromCache ? "Saved copy"
+      : here.status === "denied" ? "Location is blocked"
+      : here.status === "error" ? "Couldn't find you"
+      : here.status === "unavailable" ? "No location on this device" : "");
 </script>
 
 <!-- Which build is on this device, readable without a UI for it: the deploy
      checks and `shot:live` read this, and so can anyone in dev tools. -->
-<main data-app-version={__APP_VERSION__}>
-  <!--
-    The map is mounted once for the life of the app (per engine) and the wall
-    overlays it instead of replacing it, so the map instance -- and its camera
-    position -- survives every view switch.
-  -->
-  <!-- Not while we are on our way to /creator: a world map that exists for one
-       frame and then vanishes is worse than no map. -->
-  {#if trip.status !== "landing"}
-    {#if engine === "google"}
-      <GoogleMapView {config} onFail={(e) => useMapLibre(e?.message)} />
-    {:else if engine === "maplibre"}
-      <MapView />
+<main data-app-version={__APP_VERSION__} class:beside={layout.beside}>
+  {#if trip.loaded && mapped}
+    {#if layout.beside}
+      <!-- The scroller has no padding of its own: a day's heading sticks to the
+           padding's edge, and the photos went on past it through the gap. -->
+      <aside class="panel" class:covered><div class="page">
+        <TripHead />
+        <FacetBar />
+        <Itinerary />
+        <a class="btn mine" href="/creator/">Make my own</a>
+      </div></aside>
     {/if}
-  {/if}
-
-  {#if trip.view === "wall" && trip.loaded}
-    <PhotoWall />
-  {/if}
-
-  {#if trip.loaded}
-    <div class="chrome" class:hidden={trip.storyOpen} class:wall={trip.view === "wall"}>
-      <div class="top">
-        <!-- The mark alone: on a phone the gallery's name is the useful half,
-             and the wordmark was eating it. "itineris" stays for screen
-             readers so the heading still has a name of its own.
-
-             When photos belong to no place there is no pin to put them on, so
-             the mark carries them: a story ring around it, the same one the
-             pins wear, greying once they have been watched. No loose photos,
-             no ring -- a decorated logo that does nothing would be worse than
-             none. Nor on the wall: the wall only stands in when NOTHING is
-             placed, so every photo is already in the grid and the ring would
-             be pointing at all of them. -->
-        <h1 class="brand">
-          <span class="sr">itineris</span>
-          {#if trip.loose.length && trip.view === "map"}
-            <button
-              class="mine-story" class:seen={allSeen(trip.loose)}
-              onclick={() => trip.openStory(trip.loose[0].id)}
-              aria-label={`Open the ${trip.loose.length} photo${trip.loose.length === 1 ? "" : "s"} that aren't on the map`}
-              title="Photos with no place"
-            >
-              <img class="mark" src="/mark-96.png" alt="" width="28" height="28" decoding="async" />
-              {#if trip.loose.length > 1}<span class="n">{trip.loose.length}</span>{/if}
-            </button>
-          {:else}
-            <img class="mark" src="/mark-96.png" alt="" width="22" height="22" decoding="async" />
-          {/if}
-          {#if trip.title}<span class="title" title={trip.title}>{trip.title}</span>{/if}
-        </h1>
-        {#if !online || trip.fromCache}<span class="pill" role="status">{online ? "Saved copy" : "Offline"}</span>{/if}
-        {#if !hasAnyCoords(trip.moments, trip.tracks)}<span class="pill muted" role="status">No locations yet</span>{/if}
-        {#if here.status === "denied"}<span class="pill muted" role="status">Location is blocked for this site</span>
-        {:else if here.status === "error"}<span class="pill muted" role="status">Couldn't find you</span>
-        {:else if here.status === "unavailable"}<span class="pill muted" role="status">No location on this device</span>{/if}
-        {#if trip.view === "map"}
-          <!-- Ask for the browser's location only on this tap, and only show it while it is on. -->
-          <button
-            class="locate" class:on={here.status === "on"} class:asking={here.status === "asking"}
-            onclick={() => here.toggle()}
-            aria-pressed={here.on}
-            aria-label={here.on ? "Hide my location" : "Show my location"}
-            title={here.on ? "Hide my location" : "Show my location"}
-          >
-            <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true">
-              <circle cx="12" cy="12" r="3.1" fill="currentColor" />
-              <circle cx="12" cy="12" r="6.9" fill="none" stroke="currentColor" stroke-width="1.6" />
-              <path d="M12 1.6v3.1M12 19.3v3.1M1.6 12h3.1M19.3 12h3.1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-            </svg>
-          </button>
-        {/if}
+    <!-- One map for the life of the page, whatever is arranged round it, so
+         its camera survives a phone being turned. -->
+    <section class="stage" aria-label="Map" inert={covered}>
+      {#if engine}{#key engine}<TripMap bind:this={map} {engine} {config} {clear} onFail={mapFailed} />{/key}{/if}
+      <div class="chrome" class:hidden={trip.storyOpen} bind:offsetHeight={clear}>
+        <div class="top">
+          {#if !layout.beside}<a class="btn mine" href="/creator/">Make my own</a>{/if}
+          {#if note}<span class="note" role="status">{note}</span>{/if}
+          {#if !layout.beside}<ShareButton look="icon" title={trip.title} label="Share this trip" />{/if}
+        </div>
+        {#if !layout.beside}<FacetBar />{/if}
       </div>
-      <FacetBar />
-    </div>
-    <Timeline />
-
-    <!-- Every gallery is somebody showing you a trip; this is the quiet offer
-         to go and make one. Bottom centre on purpose: Google's logo sits
-         bottom-left and its terms bottom-right, and the zoom controls are
-         bottom-right too, so the middle is the one strip of map that is free
-         on both engines. -->
-    <a class="mine" class:hidden={trip.storyOpen} class:wall={trip.view === "wall"} href="/creator/" aria-label="Make your own travel journal">
-      <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-        <path d="M11 21s-6.5-6.9-6.5-11a6.5 6.5 0 1 1 13 0c0 1.2-.55 2.6-1.3 3.95" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" />
-        <circle cx="11" cy="9.8" r="2.1" fill="currentColor" />
-        <path d="M18.6 16.2v5M16.1 18.7h5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" />
-      </svg>
-      <span>Make my own</span>
-    </a>
-  {/if}
-
-  {#if trip.status === "loading"}
-    <p class="status" role="status">Loading…</p>
-  {:else if trip.status === "landing"}
-    <section class="card">
-      <h1 class="word big">itineris</h1>
-      <p>A travel journal, shared by link. Ask for one.</p>
+      <div class="corner" class:hidden={trip.storyOpen}><MapTools onZoom={(d) => map?.zoomBy(d)} onWhole={() => map?.whole()} /></div>
+      <div class="toasts" data-toasts></div>
     </section>
+    {#if !layout.beside}<Dock hidden={covered} />{/if}
+  {:else if trip.loaded}
+    <PhotoWall />
+    {#if note}<div class="chrome"><div class="top"><span class="note" role="status">{note}</span></div></div>{/if}
+  {:else if trip.status === "loading"}
+    <div class="wait" role="status"><Mark size={84} walking /><span class="sr">Loading</span></div>
   {:else if trip.status === "notfound"}
     <section class="card">
-      <h1 class="word big">itineris</h1>
-      <p>This link doesn't point to a gallery any more.</p>
+      <Mark size={84} />
+      <h1><span class="sr">itineris: </span>This link doesn't point to a gallery any more.</h1>
+      <p>Whoever sent it to you may have a newer one.</p>
+      <a class="sign" href="/creator/">Make your own</a>
     </section>
   {:else if trip.status === "error"}
     <section class="card">
-      <h1 class="word big">itineris</h1>
-      <p class="error">Could not load: {trip.error}</p>
-      <button class="toggle" onclick={() => trip.load()}>Try again</button>
+      <Mark size={84} />
+      <h1><span class="sr">itineris: </span>{online ? "This trip didn't load." : "You're offline."}</h1>
+      <p>{trip.error}</p>
+      <button class="btn" onclick={() => trip.load()}>Try again</button>
     </section>
   {/if}
 
@@ -181,110 +146,45 @@
   /* `inset: 0` sizes the shell to the LAYOUT viewport. Where a browser's
      visible area is smaller than that -- a retracting mobile URL bar, and
      whatever a desktop window manager does to a window taller than its screen
-     -- the bottom of the dock falls below the fold and the strip is sliced in
+     -- the bottom of the sheet falls below the fold and the strip is sliced in
      half. An explicit dynamic height wins over `bottom` when both are set, so
-     the shell tracks what is actually on screen. On a plain desktop window
-     100dvh is the layout viewport and nothing changes. */
-  main { position: fixed; inset: 0; height: 100dvh; overflow: hidden; }
+     the shell tracks what is actually on screen. */
+  main {
+    position: fixed; inset: 0; height: 100dvh; overflow: hidden;
+    /* The map gets whatever the sheet (or the panel) leaves. It used to be
+       told the dock's height through a variable, and drifted from it. */
+    display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+  }
+  main.beside { --side: clamp(348px, 29vw, 468px); grid-template: minmax(0, 1fr) / var(--side) minmax(0, 1fr); }
+  @media (max-height: 500px) { main.beside { --side: 320px; } }
 
-  .chrome {
-    position: absolute; top: 0; left: 0; right: 0; z-index: 20;
-    padding-top: max(8px, env(safe-area-inset-top));
-    background: linear-gradient(to bottom, rgba(11, 13, 16, 0.92), rgba(11, 13, 16, 0.55) 65%, transparent);
-    pointer-events: none;
-  }
-  .chrome > * { pointer-events: auto; }
-  .chrome.hidden { visibility: hidden; }
-  .chrome.wall { background: var(--bg); border-bottom: 1px solid var(--line); }
-  /* The worker's "Updated · Reload" pill: above the timeline dock, not on it. */
-  :global(#itineris-update) { bottom: calc(var(--dock-h) + 18px) !important; }
-  .top { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 12px 2px 14px; }
-  /* The heading takes the slack so everything after it -- the status pills,
-     the eye, the locate button -- packs against the right edge instead of
-     drifting into the middle wherever space-between happens to put them. */
-  .brand { flex: 1 1 auto; display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
-  /* The mark is drawn on white, so it wears a small white chip on the dark bar. */
-  .brand .mark { flex: 0 0 auto; width: 22px; height: 22px; border-radius: 6px; background: #fff; }
-  .sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  /* The gallery's name is the heading now, so it reads as the title it is. */
-  .title { color: #fff; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  /* The same ring the map pins wear, so it reads as "a story" on sight -- but
-     this one turns while it is unseen. A pin is self-evidently a photo you can
-     tap; a logo is not, and nobody looks at a logo. The motion is the whole
-     reason anyone discovers the photos that have no place. Only this one ring
-     turns: thirteen spinning pins would be noise, and would cost exactly the
-     attention this is trying to buy. */
-  .mine-story {
-    flex: 0 0 auto; position: relative; width: 36px; height: 36px; padding: 3px; border: 0; border-radius: 50%;
-    background: none; box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.9); cursor: pointer;
-    transition: transform 160ms, box-shadow 160ms;
-  }
-  /* The gradient lives on its own layer so it can rotate without taking the
-     mark with it. A conic-gradient cannot be animated directly; rotating the
-     element that carries it can, and it stays on the compositor. */
-  .mine-story::before {
-    content: ""; position: absolute; inset: 0; z-index: 0; border-radius: 50%;
-    background: conic-gradient(from 0deg, #f9ce34, #ffe9a8 6%, #fff 10%, #ff8a3d 22%, #ee2a7b 44%, #a33ad6 62%, #6228d7 74%, #ee2a7b 88%, #f9ce34);
-    animation: ring-turn 3.4s linear infinite;
-  }
-  .mine-story .mark { position: relative; z-index: 1; width: 100%; height: 100%; border-radius: 50%; display: block; border: 2px solid #fff; }
-  /* Watched: flat, grey, still. The absence of motion is the signal. */
-  .mine-story.seen::before { background: #cfcfcf; animation: none; }
-  .mine-story.seen { box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.75); }
-  .mine-story:hover, .mine-story:focus-visible { transform: scale(1.06); }
-  .mine-story .n {
-    position: absolute; right: -4px; top: -4px; z-index: 2; min-width: 16px; height: 16px; padding: 0 3px; border-radius: 8px;
-    border: 2px solid #0b0d10; background: #111; color: #fff;
-    font: 700 9.5px/12px system-ui, -apple-system, sans-serif; text-align: center; box-sizing: border-box;
-  }
-  @keyframes ring-turn { to { transform: rotate(1turn); } }
-  @media (prefers-reduced-motion: reduce) { .mine-story::before { animation: none; } }
-  .toggle {
-    flex: 0 0 auto; padding: 7px 14px; border-radius: 999px; border: 1px solid var(--line);
-    background: var(--panel); backdrop-filter: blur(12px); color: var(--text); cursor: pointer;
-  }
-  .locate {
-    flex: 0 0 auto; width: 38px; height: 38px; display: grid; place-items: center; padding: 0;
-    border-radius: 50%; border: 1px solid var(--line); background: var(--panel); backdrop-filter: blur(12px);
-    color: var(--text); cursor: pointer;
-  }
-  .locate.on { background: #4c8dff; border-color: #4c8dff; color: #fff; }
-  .locate.asking { animation: locating 1.1s ease-in-out infinite; }
-  @keyframes locating { 50% { opacity: 0.45; } }
-  @media (prefers-reduced-motion: reduce) { .locate.asking { animation: none; } }
+  .stage { position: relative; min-width: 0; overflow: hidden; background: var(--paper-2); }
 
-  .pill { flex: 0 0 auto; font-size: 11px; padding: 3px 9px; border-radius: 999px; background: color-mix(in srgb, #ffb347 22%, transparent); color: #ffb347; }
-  .pill.muted { background: rgba(255, 255, 255, 0.08); color: var(--muted); }
+  .panel { position: relative; z-index: 21; min-width: 0; overflow-y: auto; overscroll-behavior: contain; background: var(--paper); box-shadow: 0 0 0 1px var(--rule), 4px 0 26px rgba(18, 36, 56, 0.09); scrollbar-width: thin; scrollbar-color: var(--edge) transparent; }
+  .page { padding: 30px 26px 30px max(28px, env(safe-area-inset-left)); }
+  .page > :global(nav) { margin-top: 20px; }
+  .page > :global(.itinerary) { margin-top: 22px; }
+  .page .mine { margin-top: 30px; }
+  @media (max-height: 500px) { .page { padding-top: 20px; } }
+  .covered, .hidden { visibility: hidden; }
 
-  .mine {
-    position: absolute; left: 50%; translate: -50% 0; z-index: 21;
-    /* Clear of the attribution row that both engines draw along the bottom of
-       the map -- Google's "Map data ©" on the right, MapLibre's OpenStreetMap
-       credit in the same place -- which a 10px gap sat straight on top of. */
-    bottom: calc(var(--dock-h) + 48px);
-    display: inline-flex; align-items: center; gap: 6px;
-    padding: 6px 13px 6px 11px; border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.16); background: rgba(11, 13, 16, 0.72);
-    backdrop-filter: blur(10px); color: rgba(255, 255, 255, 0.86);
-    font-size: 12px; font-weight: 500; letter-spacing: 0.01em; text-decoration: none; white-space: nowrap;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
-    transition: color 160ms, border-color 160ms, transform 160ms, background 160ms;
-  }
-  .mine:hover, .mine:focus-visible { color: #fff; border-color: rgba(255, 255, 255, 0.34); background: rgba(11, 13, 16, 0.88); transform: translateY(-1px); }
-  .mine svg { opacity: 0.85; flex: 0 0 auto; }
-  /* The wall hides the dock, so there is no strip to sit above. */
-  .mine.wall { bottom: max(14px, env(safe-area-inset-bottom)); }
-  .mine.hidden { visibility: hidden; }
-  /* A phone in landscape has no room for a floating word; the icon carries it. */
-  @media (max-height: 460px) { .mine span { display: none; } .mine { padding: 7px; } }
+  .chrome { position: absolute; top: 0; left: 0; right: 0; z-index: 20; display: grid; gap: 8px; padding: max(12px, env(safe-area-inset-top)) 12px 0; pointer-events: none; }
+  .chrome :global(button), .chrome a { pointer-events: auto; }
+  .chrome :global(nav) { pointer-events: auto; margin: 0 -12px; padding: 0 12px 6px; }
+  .chrome :global(.btn), .chrome :global(.chip) { box-shadow: var(--lift); }
+  /* An offer, not the business of the page. */
+  .top .mine { min-height: 38px; padding: 0 12px; font-size: 15.5px; }
+  .top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .top > .note:only-child { margin: 0 auto; }
+  .note { align-self: center; padding: 5px 11px; border-radius: 3px; background: var(--ink); color: var(--paper); font-size: 15px; font-weight: 700; line-height: 1.25; box-shadow: var(--lift); }
+  .toasts { position: absolute; left: 0; right: 0; bottom: 30px; z-index: 22; display: grid; justify-items: center; pointer-events: none; }
+  .toasts > :global(*) { pointer-events: auto; }
 
-  .status { position: absolute; left: 50%; top: 50%; translate: -50% -50%; z-index: 30; color: var(--muted); font-size: 13px; }
-  .card {
-    position: absolute; left: 50%; top: 50%; translate: -50% -50%; z-index: 30;
-    width: min(360px, 86vw); padding: 26px 24px; border-radius: 16px; text-align: center;
-    background: var(--panel); border: 1px solid var(--line); backdrop-filter: blur(16px); color: var(--muted);
-  }
-  .card p { margin: 8px 0 14px; }
-  .big { margin: 0; font-size: 26px; font-weight: 700; letter-spacing: -0.02em; }
-  .error { color: #ff8080; }
+  .wait, .card { grid-area: 1 / 1 / -1 / -1; align-self: center; justify-self: center; }
+  /* A fast connection should not see it at all. */
+  .wait { opacity: 0; animation: appear 300ms ease 450ms forwards; }
+  @keyframes appear { to { opacity: 1; } }
+  .card { display: grid; justify-items: start; width: min(430px, 100vw - 48px); }
+  .card h1 { margin: 26px 0 0; font-size: clamp(28px, 7vw, 36px); font-weight: 800; line-height: 1.06; letter-spacing: -0.01em; text-wrap: balance; }
+  .card p { margin: 10px 0 24px; color: var(--ink-2); font-size: 18px; }
 </style>

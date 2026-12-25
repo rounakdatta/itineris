@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { metresBetween, prettyDistance, stopsOf, legsOf, legsFC, stopOrder, stopsFC, LEG_INK, LEG_CASING, LEG_LABEL_INK, BASEMAPS, contrast, rgbOf } from "../server/route.js";
+import { metresBetween, prettyDistance, stopsOf, legsOf, stopOrder, pointAlong } from "../server/route.js";
 
 const at = (t, place, lat, lng) => ({ id: `m${t}`, t: `2026-03-14T${t}:00+08:00`, place, lat, lng, tags: [], media: {} });
 
@@ -93,43 +93,23 @@ describe("the legs between them", () => {
     expect(legsOf(trip).map((l) => l.id)).toEqual(legsOf(trip).map((l) => l.id));
     expect(new Set(legsOf(trip).map((l) => l.id)).size).toBe(2);
   });
-  it("hands the engine a feature per leg, with the label already worked out", () => {
-    const fc = legsFC(legsOf(trip));
-    expect(fc.type).toBe("FeatureCollection");
-    expect(fc.features).toHaveLength(2);
-    expect(fc.features[0].geometry.coordinates).toEqual([[103.8447, 1.2803], [103.8434, 1.2836]]);
-    expect(fc.features[0].properties).toEqual({ label: "", metres: 394, routed: false });
-  });
 });
 
-describe("the thread has to be visible on the maps that actually exist", () => {
-  // This is the test that would have caught it. The thread shipped white,
-  // which is perfect on the dark style the local harness draws and a contrast
-  // ratio of 1.1 -- nothing at all -- on the light tiles production serves. A
-  // screenshot of the dark map proved only that the dark map was fine.
-  const FLOOR = 3.0;   // WCAG's floor for a graphical object
-
-  it("clears the floor on every basemap, not just the one the harness draws", () => {
-    for (const [name, bg] of Object.entries(BASEMAPS)) {
-      const c = contrast(rgbOf(LEG_INK), bg);
-      expect(c, `${LEG_INK} on ${name} is ${c.toFixed(2)}`).toBeGreaterThanOrEqual(FLOOR);
-    }
+describe("somebody walking a leg", () => {
+  // Two sides of a block: 100 m along, then 300 m up.
+  const path = [[0, 0], [0.0009, 0], [0.0009, 0.0027]];
+  it("is where the distance walked says, not part way along the straight line", () => {
+    expect(pointAlong(path, 0)).toEqual({ lat: 0, lng: 0 });
+    expect(pointAlong(path, 1)).toEqual({ lat: 0.0027, lng: 0.0009 });
+    const quarter = pointAlong(path, 0.25);
+    expect(quarter.lng).toBeCloseTo(0.0009, 5); expect(quarter.lat).toBeCloseTo(0, 5);   // just at the corner
+    const half = pointAlong(path, 0.5);
+    expect(half.lng).toBeCloseTo(0.0009, 6); expect(half.lat).toBeCloseTo(0.0009, 5);
   });
-  it("...and white, which is what shipped, does not", () => {
-    expect(contrast(rgbOf("#ffffff"), BASEMAPS.googleLand)).toBeLessThan(1.3);
-    expect(contrast(rgbOf("#ffffff"), BASEMAPS.googleRoad)).toBeLessThan(1.1);
-  });
-  it("...nor does the walk colour the tracks already use", () => {
-    // #8b9dc3 would have been the obvious choice from the existing palette.
-    expect(contrast(rgbOf("#8b9dc3"), BASEMAPS.googleLand)).toBeLessThan(FLOOR);
-  });
-  it("carries a casing, because an average is not every pixel", () => {
-    // The rim's job is the backgrounds nearest the ink's own luminance.
-    expect(contrast(rgbOf(LEG_CASING), BASEMAPS.maplibreDark)).toBeGreaterThan(10);
-    expect(contrast(rgbOf(LEG_CASING), rgbOf(LEG_INK))).toBeGreaterThan(3);
-  });
-  it("and the label reads on a dark halo", () => {
-    expect(contrast(rgbOf(LEG_LABEL_INK), [0, 0, 0])).toBeGreaterThan(10);
+  it("never leaves the path, whatever it is asked", () => {
+    expect(pointAlong(path, -3)).toEqual({ lat: 0, lng: 0 });
+    expect(pointAlong(path, 9)).toEqual({ lat: 0.0027, lng: 0.0009 });
+    expect(pointAlong([], 0.5)).toEqual({ lat: 0, lng: 0 });
   });
 });
 
@@ -154,15 +134,7 @@ describe("numbering the places in the order they were reached", () => {
     const all = [at("09", "A", 1.28, 103.84), at("10", "B", 1.29, 103.85), at("11", "C", 1.30, 103.86)];
     expect(stopOrder(all.filter((m) => m.place !== "A")).get("c")).toBe(2);
   });
-  it("hands the engine one numbered point per place, not one per photo", () => {
-    const many = [at("09", "A", 1.28, 103.84), at("10", "A", 1.28, 103.84), at("11", "B", 1.29, 103.85)];
-    const fc = stopsFC(many);
-    expect(fc.features).toHaveLength(2);
-    expect(fc.features.map((f) => f.properties.label)).toEqual(["1", "2"]);
-    expect(fc.features[0].geometry.coordinates).toEqual([103.84, 1.28]);
-  });
   it("says nothing about a trip that never went anywhere", () => {
-    expect(stopsFC([]).features).toEqual([]);
     expect(stopOrder([]).size).toBe(0);
   });
 });

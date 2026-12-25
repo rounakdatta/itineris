@@ -46,6 +46,11 @@ describe("what a new worker downloads before it can take over", () => {
     expect(heavy).toHaveLength(5);
     expect(heavy).toContain("/assets/playfair-latin-f.woff2");
   });
+  it("nor the example a stranger is shown before signing in", () => {
+    const { precache, heavy } = partitionAssets(["/creator/assets/index-a.js", "/creator/assets/Sample-b.js", "/creator/assets/Sample-c.css", "/creator/assets/trevi-Dy4jI9jm.webp"]);
+    expect(precache).toEqual(["/creator/assets/index-a.js"]);
+    expect(heavy).toHaveLength(3);
+  });
 });
 
 describe("tiles", () => {

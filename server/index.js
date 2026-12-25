@@ -1,19 +1,23 @@
 import path from "node:path";
-import { readFile } from "node:fs/promises";
+import { readFile, rm, statfs } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
-import { Store, token, TOKEN_RE, hopsOf } from "./store.js";
-import { ingestMedia, backfillMedium, MEDIUM } from "./ingest.js";
+import { Store, token, TOKEN_RE, hopsOf, MOST, full, wordsIn } from "./store.js";
+import { receive, noRoom } from "./receive.js";
+import { ingestMedia, backfillMedium, quietVideos, MEDIUM } from "./ingest.js";
+import { isVideo } from "./video.js";
+import { CardQueue, drawCard } from "./card.js";
+import { escapeHtml } from "./preview.js";
 import { isLocalIso } from "./time.js";
 import { isGoogleMapsUrl, resolveMapsLink } from "./links.js";
 import { lookupPlace, needsLookup, searchPlaces, fetchPlaceDetails, isStale, isPlaceId } from "./places.js";
-import { validateStyle, validateCaptions, captionsOf, normalizeStyle, styleOf, MAX_CAPTION_TEXT } from "./caption.js";
+import { validateStyle, validateCaptions, captionsOf, mirror, normalizeStyle, styleOf, MAX_CAPTION_TEXT } from "./caption.js";
 import { slugProblem, cleanSlug } from "./slug.js";
-import { clientIp, makeLimiter } from "./views.js";
+import { clientIp, dayOf, makeLimiter } from "./views.js";
 import { walkBetween, MAX_WALK_M } from "./walk.js";
 import { metresBetween } from "./route.js";
 import {
@@ -27,10 +31,21 @@ const DATA_DIR = path.resolve(env("ITINERIS_DATA_DIR", ".data"));
 const SEED_DIR = path.resolve(env("ITINERIS_SEED_DIR", "seed"));
 const UI_DIR = path.resolve(env("ITINERIS_CREATOR_UI_DIR", env("ITINERIS_ADMIN_UI_DIR", "dist-admin")));
 const MAX_UPLOAD = 200 * 1024 * 1024;
+const INCOMING = path.join(DATA_DIR, "incoming");
+// Anybody may sign in and add photos, and the disk is shared with whatever else
+// runs on the machine: a full one stops all of it. So a guest's journal holds so
+// much, and nobody adds anything once there is only so much left. 0 is no limit.
+const JOURNAL_GB = +env("ITINERIS_JOURNAL_GB", 5);
+const KEEP_FREE_GB = +env("ITINERIS_KEEP_FREE_GB", 2);
+// Google counts, and may charge, by the question. All the guests together have so
+// many a day, and any one of them half of that, so that the journal this server
+// was set up for never goes without because of somebody passing by.
+const GUEST_LOOKUPS = +env("ITINERIS_GUEST_LOOKUPS", 1000);
 
 // The creator app lives here. It was /admin behind tinyauth; it is /creator and
 // signs people in itself, because anyone can now make their own journal.
 const BASE = "/creator";
+const UPLOAD = `${BASE}/api/upload`;
 
 // --- who may come in ---------------------------------------------------------
 // Google's authorization-code flow when a client is configured; otherwise the
@@ -47,6 +62,9 @@ const TOKEN_ENDPOINT = env("ITINERIS_GOOGLE_TOKEN_ENDPOINT", "") || undefined;
 // secret when none is given, rather than a fresh random that signs everyone out.
 const SESSION_SECRET = env("ITINERIS_SESSION_SECRET", "").trim()
   || (GOOGLE ? createHash("sha256").update(`itineris:session:${CLIENT_SECRET}`).digest("hex") : "dev-only-not-a-secret");
+// A sign-in under way has a signed cookie as well, and a key of its own for it.
+// Under the same one it passed for a session, with nobody signed in.
+const PENDING_SECRET = `${SESSION_SECRET}:pending`;
 // An optional guest list. Empty is the point of the product: anyone with a
 // Google account can make their own.
 const isAllowed = allowedBy(env("ITINERIS_CREATOR_EMAILS", env("ITINERIS_ADMIN_EMAILS", "")));
@@ -59,8 +77,20 @@ const placesStatus = { configured: !!PLACES_KEY, lastError: null, lastRunAt: nul
 // this project on purpose -- Google's own refusal of it says to use Routes.
 const walksStatus = { configured: !!PLACES_KEY, lastError: null, lastRunAt: null, lookedUp: 0 };
 
-const store = new Store(DATA_DIR);
+const store = new Store(DATA_DIR, { cards: (done) => new CardQueue({ draw: (plan) => drawCard(plan, DATA_DIR), done }) });
 const app = new Hono();
+
+// Said to whoever ran into it, in words the app can show.
+app.onError((e, c) => {
+  if (!e.status) console.error(e);
+  return c.json({ error: e.status ? e.message : "Something went wrong on the server." }, e.status ?? 500);
+});
+// Words are small. Photos and videos are not, and have a way in of their own
+// (see receive.js). Without this anybody at all could send a body as large as
+// they liked, and it was read to the end before anything else was asked.
+const upTo = (maxSize) => bodyLimit({ maxSize, onError: (c) => c.json({ error: "That is more than fits in one go." }, 413) });
+const words = upTo(1024 * 1024), aWord = upTo(1024);
+app.use("*", (c, next) => (c.req.path === UPLOAD ? next() : c.req.path.startsWith(`${BASE}/api/views/`) ? aWord(c, next) : words(c, next)));
 
 // Probe target: kubelet reaches the pod directly, so this must not need identity.
 app.get(`${BASE}/healthz`, (c) => c.text("ok\n"));
@@ -80,11 +110,12 @@ function identify(c) {
 }
 
 // A library is created (and the pre-0.21 single-tenant one adopted) the first
-// time its owner is seen in this process.
-const ready = new Set();
-async function libraryFor(who) {
-  if (!ready.has(who.uid)) { await store.adopt(who.uid, who.email); ready.add(who.uid); }
-  return store.library(who.uid);
+// time its owner is seen in this process: once, however many of their requests
+// come in together.
+const ready = new Map();
+function libraryFor({ uid, email }) {
+  if (!ready.has(uid)) ready.set(uid, store.adopt(uid, email).catch((e) => { ready.delete(uid); throw e; }));
+  return ready.get(uid);
 }
 
 // ---- sign in ----------------------------------------------------------------
@@ -94,26 +125,39 @@ app.get(`${BASE}/auth/google`, (c) => {
   const next = safeNext(c.req.query("next"), `${BASE}/`);
   // The state is the CSRF guard and carries where to land; it is signed, so the
   // callback can trust both without a server-side table.
-  setCookie(c, "itineris_oauth", signSession({ email: "-", state, next, exp: Math.floor(Date.now() / 1000) + 600 }, SESSION_SECRET), { ...cookieOpts(c), maxAge: 600 });
+  setCookie(c, "itineris_oauth", signSession({ email: "-", state, next, exp: Math.floor(Date.now() / 1000) + 600 }, PENDING_SECRET), { ...cookieOpts(c), maxAge: 600 });
   return c.redirect(authorizeUrl({ clientId: CLIENT_ID, redirectUri: redirectUriFor(c.req, PUBLIC_URL, `${BASE}/auth/callback`), state }));
 });
 
 app.get(`${BASE}/auth/callback`, async (c) => {
   if (!GOOGLE) return c.text("Google sign-in is not configured on this server\n", 503);
-  const fail = (msg, code = 400) => c.html(signInError(msg), code);
-  const pending = readSession(getCookie(c, "itineris_oauth"), SESSION_SECRET);
+  const pending = readSession(getCookie(c, "itineris_oauth"), PENDING_SECRET);
   deleteCookie(c, "itineris_oauth", { path: "/" });
-  if (c.req.query("error")) return fail(`Google said: ${c.req.query("error")}`);
-  if (!pending) return fail("That sign-in took too long. Please try again.");
-  if (c.req.query("state") !== pending.state) return fail("That sign-in did not come from here. Please try again.");
+  // Whatever went wrong, they go back to the page they pressed the button on,
+  // which says so in its own words and has the button to try again. The address
+  // carries one of two words and never a sentence: anybody can write a link,
+  // and this page should not say what it tells it to. Why is for the log.
+  const back = (trouble, why) => {
+    if (why) console.error(`sign-in: ${why}`);
+    const next = safeNext(pending?.next, `${BASE}/`);
+    const to = new URL(next.startsWith(`${BASE}/`) ? next : `${BASE}/`, "http://here");
+    if (trouble) to.searchParams.set("trouble", trouble);
+    return c.redirect(to.pathname + to.search + to.hash);
+  };
+  const refused = c.req.query("error");
+  // They pressed Cancel at Google. They know.
+  if (refused === "access_denied") return back();
+  if (refused) return back("again", `Google said ${String(refused).slice(0, 80)}`);
+  if (!pending) return back("again", "no pending sign-in, or it took longer than ten minutes");
+  if (c.req.query("state") !== pending.state) return back("again", "the state did not match");
   const code = c.req.query("code");
-  if (!code) return fail("Google did not send a code back.");
+  if (!code) return back("again", "Google sent no code back");
   let user;
   try {
     const tokens = await exchangeCode({ code, clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, redirectUri: redirectUriFor(c.req, PUBLIC_URL, `${BASE}/auth/callback`), endpoint: TOKEN_ENDPOINT });
     user = readIdToken(tokens.id_token, { clientId: CLIENT_ID });
-  } catch (e) { return fail(e.message, 502); }
-  if (!isAllowed(user.email)) return c.html(signInError(`${user.email} is not on this server's guest list.`), 403);
+  } catch (e) { return back("again", e.message); }
+  if (!isAllowed(user.email)) return back("guest");
   setCookie(c, SESSION_COOKIE, signSession(newSession(user), SESSION_SECRET), cookieOpts(c));
   await libraryFor({ email: user.email, uid: uidFor(user.email) });
   return c.redirect(safeNext(pending.next, `${BASE}/`));
@@ -123,10 +167,6 @@ app.post(`${BASE}/auth/signout`, (c) => {
   deleteCookie(c, SESSION_COOKIE, { path: "/" });
   return c.json({ signedOut: true });
 });
-
-const signInError = (msg) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>itineris · sign in</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0d10;color:#e8eaed;font:15px/1.6 system-ui,sans-serif;padding:24px}
-.c{max-width:26em;text-align:center}a{color:#7aa2f7}</style><div class=c><h1>Couldn't sign you in</h1><p>${String(msg).replace(/[<&]/g, (ch) => (ch === "<" ? "&lt;" : "&amp;"))}</p><p><a href="${BASE}/">Try again</a></p></div>`;
 
 // ---- everything below is one person's own journal ---------------------------
 // `me` answers without a session so the app can render a sign-in screen.
@@ -174,10 +214,63 @@ app.use(`${BASE}/api/*`, async (c, next) => {
   const who = identify(c);
   if (!who) return c.json({ error: "not signed in" }, 401);
   if (!isAllowed(who.email)) return c.json({ error: "forbidden" }, 403);
+  // Taking something away is always welcome.
+  if (!["GET", "DELETE"].includes(c.req.method)) await room();
   c.set("who", who);
   c.set("lib", await libraryFor(who));
-  await next();
+  if (c.req.path === UPLOAD || !(await store.isGuest(who.uid))) return next();
+  // A journal is read whole and written whole, and a thick one fills a good part
+  // of this process while that lasts. So guests take turns, once all of what they
+  // say is here: one request at a time for each of them, and one for all of them
+  // together, unless it is Google that has to answer.
+  const asks = /\/(google|resolve-link|places\/search)$/.test(c.req.path), lane = `${asks ? "asks" : "words"}/${who.uid}`;
+  const { signal } = c.req.raw;
+  return atMost(8, lane, c, async () => {
+    await c.req.text();
+    return inTurn(lane, () => (signal.aborted ? c.body(null, 499) : asks ? next() : inTurn("guests", next)));
+  });
 });
+
+// One at a time under each name, in the order they came.
+const turns = new Map();
+function inTurn(key, fn) {
+  const turn = (turns.get(key) ?? Promise.resolve()).then(fn);
+  const over = turn.catch(() => {}).then(() => { if (turns.get(key) === over) turns.delete(key); });
+  turns.set(key, over);
+  return turn;
+}
+// ...and no more than so many at once, from when they come in until the answer is
+// out, which somebody can take as long over as they like: five minutes. The app
+// sends one after another, and one that is told to wait tries again by itself.
+const under = new Map();
+async function atMost(most, key, c, fn) {
+  const { outgoing } = c.env, n = under.get(key) ?? 0;
+  // Hung up already, and it says so only once: counted now, it would stay counted.
+  if (outgoing.closed) return c.body(null, 499);
+  if (n >= most) throw Object.assign(new Error("The ones before it are still on their way."), { status: 503 });
+  under.set(key, n + 1);
+  const out = new Promise((r) => outgoing.once("close", r));
+  try { return await fn(); }
+  finally {
+    const late = setTimeout(() => outgoing.destroy(), 300e3);
+    out.then(() => { clearTimeout(late); if (under.get(key) > 1) under.set(key, under.get(key) - 1); else under.delete(key); });
+  }
+}
+async function room(least = KEEP_FREE_GB) {
+  const disk = await statfs(DATA_DIR).catch(() => null);
+  if (disk && disk.bavail * disk.bsize < least * 1e9) throw noRoom();
+}
+
+const asked = { day: "", all: 0, by: new Map() };
+async function mayAsk(uid) {
+  if (!(await store.isGuest(uid))) return true;
+  if (asked.day !== dayOf()) Object.assign(asked, { day: dayOf(), all: 0, by: new Map() });
+  const n = asked.by.get(uid) ?? 0;
+  if (n >= GUEST_LOOKUPS / 2 || asked.all >= GUEST_LOOKUPS) return false;
+  asked.by.set(uid, n + 1); asked.all++;
+  return true;
+}
+const enough = (c) => c.json({ error: "That was the last lookup for today. It works again tomorrow." }, 429);
 
 const STR = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : null);
 const NUM_OR_NULL = (v) => (v === null || v === "" ? null : Number.isFinite(+v) ? +v : undefined);
@@ -186,7 +279,8 @@ const IDS = (v) => (Array.isArray(v) ? [...new Set(v.filter((x) => typeof x === 
 const LINK = (v) => (v === null || v === "" ? null : typeof v === "string" && v.trim().length <= 600 && isGoogleMapsUrl(v.trim()) ? v.trim() : undefined);
 // A Google Place ID (photos pinned to one Google place share one pin), or null to unpin; undefined = invalid.
 const PLACE_ID = (v) => (v === null || v === "" ? null : isPlaceId(String(v).trim()) ? String(v).trim() : undefined);
-const cleanTags = (arr) => [...new Set(arr.map((t) => STR(t, 40)).filter(Boolean).map((t) => t.toLowerCase()))];
+const MAX_TAGS = 30;
+const cleanTags = (arr) => [...new Set(arr.map((t) => STR(t, 40)).filter(Boolean).map((t) => t.toLowerCase()))].slice(0, MAX_TAGS);
 const withViews = (moments, views) => moments.map((m) => ({ ...m, views: views[m.id] ?? 0 }));
 const withGalleries = (moments, galleries) => {
   const idx = new Map();
@@ -209,13 +303,10 @@ app.get(`${BASE}/api/tracks`, async (c) => c.json(await c.get("lib").tracks()));
 app.get(`${BASE}/api/galleries`, async (c) => c.json(await galleryViews(await c.get("lib").galleries())));
 
 // ---- moments -------------------------------------------------------------
-// Captions. The `captions` list is the truth; `caption` and `captionStyle` are
-// kept in step with its first entry, so everything that wants one line of text
-// -- alt text, list titles, a phone still running an older bundle -- keeps
-// working. Reconciling needs the moment as it stands (editing the first line of
-// a photo with three captions must not drop the other two), so this returns a
-// function to apply where that moment is in hand.
-const mirror = (captions) => ({ captions, caption: captions[0]?.text ?? "", captionStyle: captions[0] ? styleOf(captions[0]) : null });
+// Captions. The `captions` list is the truth, and `mirror` keeps the one-line
+// fields in step with it. Reconciling needs the moment as it stands (editing
+// the first line of a photo with three captions must not drop the other two),
+// so this returns a function to apply where that moment is in hand.
 function captionFields(patch) {
   if ("captions" in patch) {
     const v = validateCaptions(patch.captions);
@@ -277,10 +368,18 @@ function momentPatch(patch, email) {
   return { upd: { ...upd, editedBy: email, editedAt: new Date().toISOString() }, captions: caps.apply ?? null };
 }
 
-app.post(`${BASE}/api/upload`, bodyLimit({ maxSize: MAX_UPLOAD }), async (c) => {
+app.post(UPLOAD, async (c) => {
+  const { uid } = c.get("who");
+  // Guests stop while there is still a journal's worth of room for the owner.
+  const least = KEEP_FREE_GB + ((await store.isGuest(uid)) ? JOURNAL_GB : 0);
+  return atMost(6, `uploads/${uid}`, c, async () => {
+    const sent = await receive(c.req.raw, INCOMING, { max: MAX_UPLOAD, room: () => room(least) });
+    try { return await take(c, sent); } finally { await sent.done(); }
+  });
+});
+
+async function take(c, { fields: body, files }) {
   const lib = c.get("lib"), who = c.get("who");
-  const body = await c.req.parseBody({ all: true });
-  const files = [].concat(body.files ?? body.file ?? []).filter((f) => typeof f === "object" && typeof f.arrayBuffer === "function");
   if (files.length === 0) return c.json({ error: "no files" }, 400);
   // Optional annotations decided while the photo was still in the phone's
   // queue: caption, place, tags, galleries, and lat/lng or t only if the user
@@ -300,21 +399,33 @@ app.post(`${BASE}/api/upload`, bodyLimit({ maxSize: MAX_UPLOAD }), async (c) => 
     ...(Array.isArray(meta.galleries) ? meta.galleries.filter((g) => typeof g === "string" && TOKEN_RE.test(g)) : []),
   ].filter((g) => mine.has(g)));
 
+  // What the device calls this upload. A duplicate that came up under the same
+  // name is a try whose answer got lost, and not a photo that was here before.
+  const uploadId = typeof body.uploadId === "string" ? body.uploadId.slice(0, 64) : "";
+
+  const guest = await store.isGuest(who.uid), shelf = await store.shelf(who.uid);
   const created = [], duplicates = [], errors = [];
   for (const f of files) {
-    try {
-      const r = await ingestMedia(Buffer.from(await f.arrayBuffer()), f.name, f.type, { dataDir: DATA_DIR, email: who.email, uid: who.uid });
-      if (r.duplicate) duplicates.push({ id: r.id, filename: f.name });
-      else created.push({ ...r.moment, ...upd, tz: upd.t ? "manual" : r.moment.tz });
-    } catch (e) {
-      errors.push({ filename: f.name, error: e.message });
-    }
-  }
-  if (created.length) {
-    await lib.updateMoments((list) => {
-      const have = new Set(list.map((m) => m.id));
-      return [...list, ...created.filter((m) => !have.has(m.id))];
-    });
+    // One photo and one video at a time, or this server is busy with nothing else.
+    // The others wait their turn, on the disk. Guests wait for guests, and for one
+    // of each: a file made to take a minute should keep nobody waiting for long.
+    const kind = isVideo(f.name, f.type) ? "video" : "photo";
+    await inTurn(`${who.uid}/${kind}`, () => inTurn(`${guest ? "guest" : "owner"}/${kind}`, async () => {
+      // Only now: a phone that lost its line halfway through a video sends it again
+      // while the first is still being made, waits for that one, and finds it here.
+      const all = await lib.moments(), here = all.find((m) => m.id === f.id);
+      if (here) return duplicates.push({ ...here, filename: f.name });
+      let made;
+      try {
+        if (guest && all.length >= MOST.photos) throw full(`${MOST.photos} photos`);
+        if (guest && wordsIn(all, await lib.galleries()) > MOST.words - 1e6) throw full(`${MOST.words / 1e6} MB of words`);
+        if (guest && JOURNAL_GB && (await store.weight(who.uid)) > JOURNAL_GB * 1e9) throw full(`${JOURNAL_GB} GB`);
+        made = await ingestMedia(f, { dataDir: DATA_DIR, email: who.email, uid: who.uid, shelf });
+      } catch (e) { return errors.push({ filename: f.name, error: e.message }); }
+      const moment = { ...made, ...upd, tz: upd.t ? "manual" : made.tz, ...(uploadId ? { uploadId } : {}) };
+      await lib.updateMoments((list) => [...list, moment]);
+      created.push(moment);
+    }));
   }
   const touched = [...created.map((m) => m.id), ...duplicates.map((d) => d.id)];
   if (created.length) { const ids = new Set(created.map((m) => m.id)); enrichPlaces(lib, (m) => ids.has(m.id)); }
@@ -324,7 +435,7 @@ app.post(`${BASE}/api/upload`, bodyLimit({ maxSize: MAX_UPLOAD }), async (c) => 
     if ((await lib.galleries()).some((g) => wanted.has(g.id) && g.route === true)) enrichWalks(lib).catch(() => {});
   }
   return c.json({ created, duplicates, errors }, errors.length && !created.length ? 422 : 200);
-});
+}
 
 // One lookup queue for the whole process: a new place is looked up right after
 // it is saved, the rest (backfill, monthly refresh) trickles behind it. Never throws.
@@ -342,8 +453,10 @@ function enrichPlaces(lib, filter = () => true) {
           // Pinned to a Google place: another photo on the same pin already
           // knows it (no request), else ask Google by id.
           const sibling = all.find((x) => x.id !== m.id && x.google?.placeId === m.placeId && !isStale(x.google));
+          if (!sibling && !(await mayAsk(lib.uid))) break;
           g = sibling ? { ...sibling.google } : (await fetchPlaceDetails(m.placeId, { key: PLACES_KEY })) ?? { placeId: null, fetchedAt: new Date().toISOString() };
         } else {
+          if (!(await mayAsk(lib.uid))) break;
           g = (await lookupPlace({ name: m.place, lat: m.lat, lng: m.lng }, { key: PLACES_KEY })) ?? { placeId: null, fetchedAt: new Date().toISOString() };
         }
         placesStatus.lastError = null;
@@ -355,7 +468,10 @@ function enrichPlaces(lib, filter = () => true) {
       // A pinned photo without a name or spot of its own takes Google's.
       const fill = g.placeId && m.placeId ? { ...(!(m.place ?? "").trim() && g.name ? { place: g.name } : {}), ...(!Number.isFinite(m.lat) && Number.isFinite(g.lat) ? { lat: g.lat, lng: g.lng } : {}) } : {};
       const { lat: _l, lng: _g, address: _a, ...google } = g;
-      await lib.updateMoments((ms) => ms.map((x) => (x.id === m.id ? { ...x, ...fill, google } : x)));
+      // Only onto the place that was asked about. Renamed or moved while Google
+      // was answering, it would wear the old place's stars, and look answered.
+      const same = (x) => ["place", "lat", "lng", "placeId"].every((k) => (x[k] ?? null) === (m[k] ?? null));
+      await lib.updateMoments((ms) => ms.map((x) => (x.id === m.id && same(x) ? { ...x, ...fill, google } : x)));
       n++; if (!(m.placeId && all.some((x) => x.id !== m.id && x.google?.placeId === m.placeId))) placesStatus.lookedUp++;
       await new Promise((r) => setTimeout(r, 150));
     }
@@ -385,6 +501,7 @@ app.patch(`${BASE}/api/moments/:id`, async (c) => {
 app.get(`${BASE}/api/places/search`, async (c) => {
   if (!PLACES_KEY) return c.json({ error: "no Google Places key configured on the server" }, 409);
   const q = c.req.query("q") ?? "", lat = NUM_OR_NULL(c.req.query("lat")), lng = NUM_OR_NULL(c.req.query("lng"));
+  if (!(await mayAsk(c.get("who").uid))) return enough(c);
   try {
     const places = await searchPlaces(q, { lat: Number.isFinite(lat) ? lat : null, lng: Number.isFinite(lng) ? lng : null }, { key: PLACES_KEY });
     placesStatus.lastError = null;
@@ -435,7 +552,7 @@ app.patch(`${BASE}/api/moments`, async (c) => {
   await lib.updateMoments((list) => list.map((m) => {
     if (!set.has(m.id)) return m;
     n++;
-    const tags = [...new Set([...(m.tags ?? []).filter((t) => !remove.includes(t)), ...add])];
+    const tags = [...new Set([...(m.tags ?? []).filter((t) => !remove.includes(t)), ...add])].slice(0, MAX_TAGS);
     const base = place !== undefined || loc || pid !== undefined ? (({ google, ...rest }) => rest)(m) : m;
     return { ...base, tags, ...(place !== undefined ? { place } : {}), ...(loc ?? {}), ...(link !== undefined ? { mapsUrl: link } : {}), ...(pid !== undefined ? { placeId: pid } : {}), editedBy: c.get("who").email, editedAt: new Date().toISOString() };
   }));
@@ -446,6 +563,7 @@ app.patch(`${BASE}/api/moments`, async (c) => {
 // A shared Google Maps link -> place name, coordinates, exact link. Short
 // links need a redirect followed, which a browser cannot do cross-origin.
 app.get(`${BASE}/api/resolve-link`, async (c) => {
+  if (!(await mayAsk(c.get("who").uid))) return enough(c);
   try { return c.json(await resolveMapsLink(c.req.query("url") ?? "")); }
   catch (e) { return c.json({ error: e.message }, e.status ?? 500); }
 });
@@ -460,7 +578,10 @@ app.delete(`${BASE}/api/moments/:id`, async (c) => {
   await lib.updateMoments((list) => list.filter((m) => (m.id === id ? ((gone = m), false) : true)));
   if (!gone) return c.json({ error: "not found" }, 404);
   await lib.updateGalleries((gs) => gs.map((g) => ((g.momentIds ?? []).includes(id) ? { ...g, momentIds: g.momentIds.filter((x) => x !== id), updatedAt: new Date().toISOString() } : g)));
-  await store.removeFiles([gone.media?.src, gone.media?.medium, gone.media?.thumb, gone.media?.poster].filter((p) => p && p.startsWith("media/")));
+  const files = [gone.media?.src, gone.media?.medium, gone.media?.thumb, gone.media?.poster].filter((p) => p && p.startsWith("media/"));
+  // ...and from where they were before they were moved (see Store.rehouse), which
+  // goes on answering for a while.
+  await store.removeFiles([...files, ...files.map((f) => `media/${lib.uid}/${path.basename(f)}`)]);
   return c.json({ deleted: id, originalKept: gone.media?.original ?? null });
 });
 
@@ -468,14 +589,17 @@ app.delete(`${BASE}/api/moments/:id`, async (c) => {
 // The gallery's own name in the URL. Global, because it lives at the root of
 // the site, so "taken" means taken by anybody. Absent or "" clears it back to
 // the token URL, which never stops working either way.
-async function wantedSlug(body, exceptToken = null) {
+function wantedSlug(body) {
   if (!("slug" in body)) return {};
   if (body.slug === null || body.slug === "") return { slug: null };
   const slug = cleanSlug(body.slug);
   const problem = slugProblem(slug);
-  if (problem) return { error: `slug: ${problem}` };
-  if (await store.slugTaken(slug, exceptToken)) return { error: `slug: “${slug}” is already somebody's gallery` };
-  return { slug };
+  return problem ? { error: `slug: ${problem}` } : { slug };
+}
+// Asked where writes wait for each other, in the middle of the one that takes
+// the name: two people can want the same new one in the same second.
+async function claim(slug, exceptToken = null) {
+  if (slug && (await store.slugTaken(slug, exceptToken))) throw Object.assign(new Error(`slug: “${slug}” is already somebody's gallery`), { status: 400 });
 }
 
 app.post(`${BASE}/api/galleries`, async (c) => {
@@ -483,10 +607,10 @@ app.post(`${BASE}/api/galleries`, async (c) => {
   let body; try { body = await c.req.json(); } catch { return c.json({ error: "invalid json" }, 400); }
   const title = STR(body.title, 120);
   if (!title) return c.json({ error: "title required" }, 400);
-  const want = await wantedSlug(body);
+  const want = wantedSlug(body);
   if (want.error) return c.json({ error: want.error }, 400);
   const now = new Date().toISOString();
-  const known = new Set((await lib.moments()).map((m) => m.id));
+  const [known, knownTracks] = [new Set((await lib.moments()).map((m) => m.id)), new Set((await lib.tracks()).map((t) => t.id))];
   // Only the instance owner's home gallery is what "/" shows; for everyone else
   // `home` is a flag with no front page behind it (see Store.materialize).
   const wantsHome = body.home === true;
@@ -494,10 +618,11 @@ app.post(`${BASE}/api/galleries`, async (c) => {
     id: token(), title, description: STR(body.description, 1000) ?? "", home: false,
     ...(want.slug ? { slug: want.slug } : {}),
     ...(body.route === true ? { route: true } : {}),
-    momentIds: (IDS(body.momentIds) ?? []).filter((id) => known.has(id)), trackIds: IDS(body.trackIds) ?? [],
+    momentIds: (IDS(body.momentIds) ?? []).filter((id) => known.has(id)), trackIds: (IDS(body.trackIds) ?? []).filter((id) => knownTracks.has(id)),
     createdAt: now, updatedAt: now, createdBy: c.get("who").email,
   };
-  await lib.updateGalleries((gs) => {
+  await lib.updateGalleries(async (gs) => {
+    await claim(want.slug);
     if (wantsHome) gs = gs.map((x) => ({ ...x, home: false }));
     return [...gs, { ...g, home: wantsHome }];
   });
@@ -511,11 +636,12 @@ app.patch(`${BASE}/api/galleries/:id`, async (c) => {
   if (!TOKEN_RE.test(id)) return c.json({ error: "bad id" }, 400);
   let body; try { body = await c.req.json(); } catch { return c.json({ error: "invalid json" }, 400); }
   const [known, knownTracks] = [new Set((await lib.moments()).map((m) => m.id)), new Set((await lib.tracks()).map((t) => t.id))];
-  const want = await wantedSlug(body, id);
+  const want = wantedSlug(body);
   if (want.error) return c.json({ error: want.error }, 400);
   let result = null, bad = null;
-  await lib.updateGalleries((gs) => {
+  await lib.updateGalleries(async (gs) => {
     if (!gs.some((g) => g.id === id)) return gs;
+    await claim(want.slug, id);
     if (body.home === true) gs = gs.map((g) => ({ ...g, home: g.id === id }));
     return gs.map((g) => {
       if (g.id !== id) return g;
@@ -565,8 +691,12 @@ app.all("/admin/*", (c) => c.redirect(c.req.path.replace(/^\/admin/, BASE) + (ne
 // The worker script itself must be revalidated on every check or updates lag.
 app.use(`${BASE}/sw.js`, async (c, next) => { await next(); c.res.headers.set("Cache-Control", "no-cache"); });
 app.use(`${BASE}/manifest.webmanifest`, async (c, next) => { await next(); c.res.headers.set("Content-Type", "application/manifest+json"); c.res.headers.set("Cache-Control", "no-cache"); });
+// The page says its own address in the picture it offers a chat, which is the
+// one place an address has to be written out in full.
+const page = async (c) => c.html((await readFile(path.join(UI_DIR, "index.html"), "utf8")).replaceAll("__SITE__", escapeHtml(redirectUriFor(c.req, PUBLIC_URL, ""))));
+app.get(`${BASE}/`, page);
 app.use(`${BASE}/*`, serveStatic({ root: UI_DIR, rewriteRequestPath: (p) => p.replace(new RegExp(`^${BASE}`), "") || "/" }));
-app.get(`${BASE}/*`, async (c) => c.html(await readFile(path.join(UI_DIR, "index.html"), "utf8")));
+app.get(`${BASE}/*`, page);
 app.use("/media/*", serveStatic({ root: DATA_DIR }));
 app.use("/data/*", serveStatic({ root: DATA_DIR }));
 
@@ -577,11 +707,26 @@ async function libraries() {
   return [...(await store.users()).map((uid) => store.library(uid)), ...(legacy ? [legacy] : [])];
 }
 
-const how = await store.init(SEED_DIR);
+await rm(INCOMING, { recursive: true, force: true });   // what the last stop cut off
+const how = await store.open(SEED_DIR);
 // A data migration, not housekeeping: it has to be done before anything can
 // read the library, or the first request races it (and, if that request is the
-// one that adopts the old layout, wins).
-for (const lib of await libraries()) await dropLegacyPlaceIds(lib);
+// one that adopts the old layout, wins). One that cannot be read is one person's
+// trouble, and no reason to be closed to the others.
+for (const lib of await libraries()) await dropLegacyPlaceIds(lib).catch((e) => console.error(`reading ${lib.uid}: ${e.message}`));
+async function settle() {
+  await store.reconcile();
+  for (const uid of await store.users()) {
+    // Whoever has a gallery open goes on seeing it: the old address still answers
+    // for an hour.
+    const leave = await store.rehouse(uid).catch((e) => { console.error(`moving the photos of ${uid}: ${e.message}`); return null; });
+    if (leave) setTimeout(() => leave().catch((e) => console.error(`the old photos of ${uid}: ${e.message}`)), 3600e3).unref();
+  }
+}
+// Every gallery is written again before the first request, and that takes a
+// moment. With enough guests it would take minutes, and look like a server that
+// never came up: then the rest is done with the door open.
+await Promise.race([settle().catch((e) => console.error("settling:", e)), new Promise((r) => setTimeout(r, 20e3))]);
 serve({ fetch: app.fetch, port: PORT, hostname: "0.0.0.0" }, () => {
   console.log(`itineris creator on :${PORT}  data=${DATA_DIR} (${how})  ui=${UI_DIR}  sign-in=${GOOGLE ? "google" : "proxy header"}`);
 });
@@ -600,8 +745,10 @@ async function dropLegacyPlaceIds(lib) {
 // The walk between one stop and the next, for galleries that asked for it.
 // Once per pair of points, ever: cached on the volume and shared by every
 // gallery on it, so a viewer opening a gallery costs nothing and a hop is
-// looked up once however many people see it.
-async function enrichWalks(lib) {
+// looked up once however many people see it -- or however often somebody ticks
+// the box while the first round of asking is still under way.
+const enrichWalks = (lib) => inTurn("walks", () => routeWalks(lib));
+async function routeWalks(lib) {
   if (!PLACES_KEY) return 0;
   const [moments, galleries] = await Promise.all([lib.moments(), lib.galleries()]);
   const walking = galleries.filter((g) => g.route === true);
@@ -618,6 +765,7 @@ async function enrichWalks(lib) {
     // Far enough apart that nobody walked it: remember that rather than
     // asking Google for a walking route across a country.
     if (metresBetween(hop.from, hop.to) > MAX_WALK_M) { found[hop.key] = { m: null, p: null, at: new Date().toISOString() }; continue; }
+    if (!(await mayAsk(lib.uid))) break;
     try {
       const w = await walkBetween(hop.from, hop.to, { key: PLACES_KEY });
       if (w) { found[hop.key] = w; if (w.m) n++; }
@@ -639,6 +787,8 @@ async function enrichWalks(lib) {
 
 async function sweep() {
   for (const lib of await libraries()) {
+    const quiet = await quietVideos(lib, DATA_DIR).catch((e) => { console.error("videos failed:", e); return 0; });
+    if (quiet) console.log(`took what the camera had written out of ${quiet} video${quiet === 1 ? "" : "s"}`);
     // Photos uploaded before the phone-sized tier existed get one now.
     const n = await backfillMedium(lib, DATA_DIR).catch((e) => { console.error("backfill failed:", e); return 0; });
     if (n) console.log(`backfilled ${MEDIUM}px copies for ${n} photo${n === 1 ? "" : "s"}`);

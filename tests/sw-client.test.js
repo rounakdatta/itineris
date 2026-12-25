@@ -21,11 +21,11 @@ describe("page side of the worker", () => {
     expect(document.getElementById("itineris-update")).toBeNull();
   });
   it("a new version taking over an open page offers one reload button, once it has finished activating", () => {
-    fake.controller = { state: "activated" };
+    fake.controller = { state: "activated", scriptURL: "https://x/creator/sw.js" };
     registerServiceWorker("/creator/sw.js", { scope: "/creator/" });
     expect(fake.register).toHaveBeenCalledWith("/creator/sw.js", { scope: "/creator/" });
     let onState = null;
-    fake.controller = { state: "activating", addEventListener: (t, fn) => (onState = fn) };
+    fake.controller = { state: "activating", scriptURL: "https://x/creator/sw.js", addEventListener: (t, fn) => (onState = fn) };
     controllerChange();
     expect(document.getElementById("itineris-update")).toBeNull();        // still clearing old caches
     fake.controller.state = "activated"; onState();
@@ -33,6 +33,19 @@ describe("page side of the worker", () => {
     const buttons = document.querySelectorAll("#itineris-update");
     expect(buttons).toHaveLength(1);
     expect(buttons[0]).toHaveTextContent("Updated · Reload");
+  });
+  it("the page changing hands from the journal's worker to the creator's is not a new version", () => {
+    // Every new creator's first visit: "/" is held by the journal's worker, and
+    // /creator then gets one of its own. Nothing was updated.
+    fake.controller = { state: "activated", scriptURL: "https://x/sw.js" };
+    registerServiceWorker("/creator/sw.js", { scope: "/creator/" });
+    fake.controller = { state: "activated", scriptURL: "https://x/creator/sw.js" };
+    controllerChange();
+    expect(document.getElementById("itineris-update")).toBeNull();
+    // ...but the next one of its own is.
+    fake.controller = { state: "activated", scriptURL: "https://x/creator/sw.js" };
+    controllerChange();
+    expect(document.getElementById("itineris-update")).not.toBeNull();
   });
   it("every page load asks for a new version straight away, not in an hour", async () => {
     // Navigations come from the versioned shell cache, so until a new worker

@@ -3,17 +3,11 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
-    <meta name="theme-color" content="#0b0d10" />
+    <meta name="theme-color" content="#fdfcf9" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#101b28" media="(prefers-color-scheme: dark)" />
     <!-- Which build this is, in the HTML itself: the page is client-rendered, so
          anything stamped by the app only exists after JS runs. -->
     <meta name="itineris-version" content="%APP_VERSION%" />
-    <meta name="description" content="A travel journal you can look at from several angles: map, timeline, photo wall and stories." />
-    <meta property="og:type" content="website" />
-    <meta property="og:title" content="itineris" />
-    <meta property="og:description" content="A travel journal, shared by link." />
-    <meta name="twitter:card" content="summary" />
-    <meta property="og:image" content="/og-card.png" />
-    <meta name="twitter:image" content="/og-card.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <!-- The walking "it": brand/itineris-mark.png, resized by scripts/make-icons.mjs. -->
     <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48" />
@@ -21,7 +15,26 @@
     <link rel="icon" href="/favicon-16.png" type="image/png" sizes="16x16" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <link rel="preload" href="/src/assets/fonts/alegreyasans-800-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/src/assets/fonts/alegreyasans-500-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <!-- What a chat shows for this link. One page serves every gallery, so nginx
+         puts the gallery's own title, words and picture here on the way out (see
+         /__preview in nginx/default.conf) and leaves these for every other
+         address. Without nginx these are all there is, and the rest is comments. -->
+    <!--# block name="itineris" -->
     <title>itineris</title>
+    <meta name="description" content="Your photos, on the streets where you took them. One link to share it all." />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="itineris" />
+    <meta property="og:title" content="Put your trip on the map" />
+    <meta property="og:description" content="Your photos, on the streets where you took them. One link to share it all." />
+    <meta property="og:image" content='<!--# echo var="site" -->/og-card.jpg' vite-ignore />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Photos of a day in Rome, on the map where they were taken" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <!--# endblock -->
+    <!--# include virtual="/__preview" stub="itineris" -->
   </head>
   <body>
     <div id="app"></div>

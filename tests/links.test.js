@@ -43,13 +43,39 @@ describe("reading a place out of a Google Maps URL", () => {
 });
 
 describe("resolving a shared link", () => {
-  it("follows a short link to its place, once", async () => {
-    const fetch = vi.fn(async () => ({ url: FULL, body: { cancel: async () => {} } }));
+  // Each answer sends one on to the next, and the last sends one nowhere.
+  const sends = (...to) => vi.fn(async () => { const next = to.shift(); return { headers: new Headers(next ? { location: next } : {}), body: { cancel: async () => {} } }; });
+  const asked = (fetch) => fetch.mock.calls.map(([url]) => url);
+  it("follows a short link to its place, and asks nothing once it knows where that is", async () => {
+    const fetch = sends(FULL);
     const r = await resolveMapsLink("https://maps.app.goo.gl/AbC?g_st=ic", { fetch });
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(fetch.mock.calls[0][0]).toBe("https://maps.app.goo.gl/AbC?g_st=ic");
-    expect(fetch.mock.calls[0][1]).toMatchObject({ redirect: "follow" });
+    expect(asked(fetch)).toEqual(["https://maps.app.goo.gl/AbC?g_st=ic"]);
+    expect(fetch.mock.calls[0][1]).toMatchObject({ redirect: "manual" });
     expect(r.name).toBe("Zahrat Lebnan - Defence St");
+  });
+  it("...through as many steps as Google takes, a consent page among them", async () => {
+    const fetch = sends("https://maps.app.goo.gl/AbC", `https://consent.google.de/m?continue=${encodeURIComponent(FULL)}`);
+    expect((await resolveMapsLink("http://goo.gl/maps/AbC", { fetch })).lat).toBe(24.471236);
+    expect(asked(fetch)).toEqual(["https://goo.gl/maps/AbC", "https://maps.app.goo.gl/AbC"]);
+  });
+  // This server stands inside the house. Sent on to an address in there, it
+  // would knock, and say whether anybody was in.
+  it("...and never a step outside Google Maps, whoever sends it there", async () => {
+    for (const away of ["http://10.0.0.1:9090/", "https://example.com/maps", "https://www.google.com/url?q=http://10.0.0.1/", "http://google.com:8080/maps", "https://consent.google.example.com/?continue=x"]) {
+      const fetch = sends(away, FULL);
+      await expect(resolveMapsLink("https://maps.app.goo.gl/x", { fetch }), away).rejects.toMatchObject({ status: 422 });
+      expect(asked(fetch), away).toEqual(["https://maps.app.goo.gl/x"]);
+    }
+    for (const not of ["https://consent.google.example.com/m?continue=x", "https://consent.google.com/m?continue=http://10.0.0.1/"]) {
+      const fetch = sends();
+      await expect(resolveMapsLink(not, { fetch }), not).rejects.toMatchObject({ status: 400 });
+      expect(fetch).not.toHaveBeenCalled();
+    }
+  });
+  it("...nor round and round", async () => {
+    const fetch = vi.fn(async () => ({ headers: new Headers({ location: "https://goo.gl/maps/again" }) }));
+    await expect(resolveMapsLink("https://goo.gl/maps/again", { fetch })).rejects.toMatchObject({ status: 422 });
+    expect(fetch.mock.calls.length).toBeLessThan(10);
   });
   it("a full link with coordinates needs no network at all", async () => {
     const fetch = vi.fn();
@@ -59,6 +85,6 @@ describe("resolving a shared link", () => {
   it("errors carry an HTTP status: 400 not a maps link, 502 unreachable, 422 no place", async () => {
     await expect(resolveMapsLink("https://example.com/x", { fetch: vi.fn() })).rejects.toMatchObject({ status: 400 });
     await expect(resolveMapsLink("https://maps.app.goo.gl/x", { fetch: vi.fn(async () => { throw new Error("ECONNRESET"); }) })).rejects.toMatchObject({ status: 502 });
-    await expect(resolveMapsLink("https://maps.app.goo.gl/x", { fetch: vi.fn(async () => ({ url: "https://www.google.com/maps" })) })).rejects.toMatchObject({ status: 422 });
+    await expect(resolveMapsLink("https://maps.app.goo.gl/x", { fetch: sends("https://www.google.com/maps") })).rejects.toMatchObject({ status: 422 });
   });
 });

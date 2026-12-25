@@ -14,13 +14,14 @@
 // `!3d…!4d…` is the place itself; `@lat,lng` is only where the map was looking.
 
 const HOST = /^(www\.|maps\.)?google\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$/i;
+const CONSENT = /^consent\.google\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$/i;
 const SHORT = /^(maps\.app\.goo\.gl|goo\.gl)$/i;
 
 export function isGoogleMapsUrl(s) {
   let u; try { u = new URL(String(s).trim()); } catch { return false; }
-  if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+  if ((u.protocol !== "https:" && u.protocol !== "http:") || u.port) return false;
   if (SHORT.test(u.hostname)) return true;
-  if (/^consent\.google\./i.test(u.hostname)) return !!u.searchParams.get("continue");
+  if (CONSENT.test(u.hostname)) return isGoogleMapsUrl(u.searchParams.get("continue"));
   return HOST.test(u.hostname) && (u.pathname.startsWith("/maps") || u.hostname.toLowerCase().startsWith("maps."));
 }
 
@@ -42,7 +43,7 @@ const decodeName = (s) => { const t = s.replace(/\+/g, " "); try { return decode
 
 export function parseGoogleMapsUrl(s) {
   let u; try { u = new URL(String(s).trim()); } catch { return null; }
-  if (/^consent\.google\./i.test(u.hostname)) { const c = u.searchParams.get("continue"); return c ? parseGoogleMapsUrl(c) : null; }
+  if (CONSENT.test(u.hostname)) { const c = u.searchParams.get("continue"); return c ? parseGoogleMapsUrl(c) : null; }
   if (!isGoogleMapsUrl(s) || SHORT.test(u.hostname)) return null;
   const out = { name: null, lat: null, lng: null, cid: null, mapsUrl: null };
   const path = decodeURI(u.pathname).replace(/%2F/gi, "/") === u.pathname ? u.pathname : u.pathname;
@@ -72,21 +73,28 @@ export function parseGoogleMapsUrl(s) {
   return out.name || out.lat !== null || out.cid ? out : null;
 }
 
-// Short links, and full links that carry no coordinates, are followed to
-// their final URL first. Only Google Maps hosts are ever fetched.
+// Short links, and full links that carry no coordinates, are followed to where
+// they end first: a step at a time, because every one of them has to be Google
+// Maps. Left to follow by itself, fetch goes wherever it is sent next, and this
+// server stands where a stranger does not: inside the house.
+const STEPS = 6;
 export async function resolveMapsLink(s, { fetch: f = globalThis.fetch, timeout = 8000 } = {}) {
   const url = String(s ?? "").trim();
   if (!isGoogleMapsUrl(url)) throw Object.assign(new Error("not a Google Maps link"), { status: 400 });
-  let final = url;
-  if (parseGoogleMapsUrl(url)?.lat == null) {
+  let at = url;
+  const signal = AbortSignal.timeout(timeout);
+  for (let i = 0; i < STEPS && parseGoogleMapsUrl(at)?.lat == null; i++) {
     let res;
     try {
-      res = await f(url, { redirect: "follow", headers: { "user-agent": "Mozilla/5.0 (compatible; itineris)", accept: "text/html" }, signal: AbortSignal.timeout(timeout) });
+      res = await f(at.replace(/^http:/i, "https:"), { redirect: "manual", headers: { "user-agent": "Mozilla/5.0 (compatible; itineris)", accept: "text/html" }, signal });
     } catch (e) { throw Object.assign(new Error(`could not reach Google Maps (${e.message})`), { status: 502 }); }
     try { await res.body?.cancel?.(); } catch { /* nothing to drain */ }
-    final = res.url || url;
+    const to = res.headers.get("location");
+    const next = to && URL.canParse(to, at) ? new URL(to, at).href : null;
+    if (!isGoogleMapsUrl(next)) break;
+    at = next;
   }
-  const parsed = parseGoogleMapsUrl(final);
+  const parsed = parseGoogleMapsUrl(at);
   if (!parsed) throw Object.assign(new Error("that link does not point at a place"), { status: 422 });
   return parsed;
 }

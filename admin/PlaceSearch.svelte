@@ -1,5 +1,5 @@
 <script>
-  // "Which place is this?" -- answered one of four ways, all landing in onPick:
+  // "Which place is this?", answered one of four ways, all landing in onPick:
   //   - one of YOUR places (already in the journal): the way several photos
   //     end up on ONE pin, and it costs nothing;
   //   - a Google Places search (name, address, rating) when the server has a key,
@@ -9,6 +9,7 @@
   import { api } from "./lib/api.js";
   import { searchPlaces as osmSearch } from "./lib/geo.js";
   import { extractMapsUrl } from "../server/links.js";
+  import Icon from "../src/components/Icon.svelte";
 
   let { known = [], bias = null, placesEnabled = false, compact = false, onPick } = $props();
   let q = $state("");
@@ -18,6 +19,11 @@
 
   const fromGoogle = (r) => ({ name: r.name ?? "", lat: r.lat, lng: r.lng, placeId: r.placeId ?? null, mapsUrl: r.mapsUri ?? null, address: r.address ?? null,
     google: r.placeId ? { placeId: r.placeId, rating: r.rating ?? null, ratingCount: r.ratingCount ?? null, type: r.type ?? null, mapsUri: r.mapsUri ?? null } : null });
+  // Typing a few letters of somewhere you have been finds it without asking anybody.
+  const mine = $derived.by(() => {
+    const said = q.trim().toLowerCase();
+    return (said ? known.filter((k) => k.name.toLowerCase().includes(said)) : known).slice(0, compact ? 6 : 10);
+  });
 
   async function search() {
     if (!q.trim() || searching) return;
@@ -45,59 +51,50 @@
   function pick(r) { results = []; q = ""; note = null; onPick?.(r); }
 </script>
 
-<div class="ps" class:compact>
-  <div class="tools">
-    <input class="q" type="search" bind:value={q} placeholder={placesEnabled ? "Search Google Maps, or paste a link" : "Search a place, or paste a link"} aria-label="Search a place"
+<div class="ps">
+  <div class="ask">
+    <Icon name="search" size={19} />
+    <input class="q" type="search" bind:value={q} placeholder="Search, or paste a map link" aria-label="Search a place" enterkeyhint="search" autocomplete="off"
       onkeydown={(e) => { if (e.key === "Enter") { e.preventDefault(); search(); } }} />
-    <button type="button" class="btn tiny" onclick={search} disabled={searching || !q.trim()}>{searching ? "…" : "Search"}</button>
+    {#if q.trim()}<button type="button" onclick={search} disabled={searching}>{searching ? "Looking…" : "Search"}</button>{/if}
   </div>
+  {#if note}<p class="aside" role="status">{note}</p>{/if}
   {#if results.length}
     <ul class="results" role="listbox" aria-label="Places found">
       {#each results as r (r.placeId ?? `${r.lat},${r.lng},${r.name}`)}
         <li><button type="button" role="option" aria-selected="false" onclick={() => pick(r)}>
           <span class="head"><strong>{r.name}</strong>{#if Number.isFinite(r.google?.rating)}<span class="rate">{r.google.rating.toFixed(1)}<i aria-hidden="true">★</i>{#if r.google.ratingCount}<span class="cnt">({r.google.ratingCount.toLocaleString("en")})</span>{/if}</span>{/if}</span>
-          {#if r.address}<span class="muted">{r.address}</span>{/if}
+          {#if r.address}<span class="aside">{r.address}</span>{/if}
         </button></li>
       {/each}
     </ul>
-    <p class="muted credit">{placesEnabled ? "Google" : "Search by OpenStreetMap Nominatim"}</p>
-  {/if}
-  {#if note}<p class="muted note" role="status">{note}</p>{/if}
-  {#if known.length}
-    <div class="known">
-      <span class="muted lbl">Your places</span>
-      <div class="chips">
-        {#each known.slice(0, compact ? 6 : 10) as k (k.key)}
-          <button type="button" class="kchip" onclick={() => pick({ name: k.name, lat: k.lat, lng: k.lng, placeId: k.placeId ?? null, mapsUrl: k.mapsUrl ?? null, google: k.google ?? null })} title={`${k.name} · ${k.count} photo${k.count === 1 ? "" : "s"}`}>
-            <span class="nm">{k.name}</span>{#if Number.isFinite(k.google?.rating)}<span class="r">{k.google.rating.toFixed(1)}★</span>{/if}<span class="n">{k.count}</span>
-          </button>
-        {/each}
-      </div>
+    <p class="credit">{placesEnabled ? "Google" : "Search by OpenStreetMap Nominatim"}</p>
+  {:else if mine.length}
+    <div class="known" role="group" aria-label="Your places">
+      {#each mine as k (k.key)}
+        <button type="button" class="chip kchip" onclick={() => pick({ name: k.name, lat: k.lat, lng: k.lng, placeId: k.placeId ?? null, mapsUrl: k.mapsUrl ?? null, google: k.google ?? null })} title={`${k.name}, ${k.count} photo${k.count === 1 ? "" : "s"}`}><span class="nm">{k.name}</span></button>
+      {/each}
     </div>
   {/if}
 </div>
 
 <style>
-  .ps { display: grid; gap: 8px; text-align: left; }
-  .tools { display: flex; gap: 6px; align-items: center; }
-  .tools .q { flex: 1; min-width: 0; width: auto; max-width: none; padding: 7px 10px; }
-  .btn.tiny { padding: 6px 9px; font-size: 12px; white-space: nowrap; }
-  .results { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; max-height: 210px; overflow: auto; }
-  .results button { width: 100%; text-align: left; display: grid; gap: 2px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: inherit; font: inherit; cursor: pointer; }
-  .results button:hover, .results button:focus-visible { border-color: var(--accent); }
+  .ps { display: grid; gap: 10px; min-width: 0; text-align: left; }
+  .ps p { margin: 0; }
+  .ask { position: relative; display: flex; align-items: center; border: 1px solid var(--edge); border-radius: 3px; background: var(--paper); }
+  .ask:focus-within { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+  .ask > :global(svg) { position: absolute; left: 12px; color: var(--ink-2); pointer-events: none; }
+  .q { flex: 1; padding-left: 40px; border: 0; background: none; appearance: none; }
+  .q:focus-visible { box-shadow: none; }
+  .q::-webkit-search-cancel-button { display: none; }
+  .ask button { flex: none; min-height: 36px; margin-right: 4px; padding: 0 12px; border: 0; border-radius: 2px; background: var(--ink); color: var(--paper); font-weight: 700; }
+  .results { list-style: none; margin: 0; padding: 0; max-height: 268px; overflow: auto; border-top: 1px solid var(--rule); }
+  .results button { display: grid; gap: 1px; width: 100%; padding: 9px 2px; border: 0; border-bottom: 1px solid var(--rule); background: none; text-align: left; }
+  .results button:hover, .results button:focus-visible { background: color-mix(in srgb, var(--ink) 5%, transparent); }
   .head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-  .head strong { font-size: 13px; }
-  .rate { font-size: 12px; font-weight: 700; } .rate i { font-style: normal; color: #f4b400; font-size: 11px; margin: 0 2px; } .rate .cnt { font-weight: 400; color: var(--muted); }
-  .results .muted { font-size: 11px; line-height: 1.35; }
-  .credit { margin: -2px 0 0; font-size: 10px; }
-  .note { margin: 0; font-size: 12px; }
-  .known { display: grid; gap: 6px; }
-  .lbl { font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase; }
-  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-  .kchip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 5px 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
-  .kchip:hover { border-color: var(--accent); }
-  .kchip .nm { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .kchip .r { font-weight: 700; color: #f4b400; }
-  .kchip .n { font-size: 10px; color: var(--muted); }
-  .compact .results { max-height: 170px; }
+  .head strong { font-size: 17px; font-weight: 800; }
+  .rate { font-size: 15px; font-weight: 700; } .rate i { font-style: normal; font-size: 11px; margin: 0 3px 0 1px; vertical-align: 1px; } .rate .cnt { font-weight: 500; color: var(--ink-2); }
+  .credit { color: var(--ink-2); font-size: 13px; }
+  .known { display: flex; flex-wrap: wrap; gap: 6px; }
+  .kchip .nm { max-width: 200px; overflow: hidden; text-overflow: ellipsis; line-height: 1.3; }
 </style>

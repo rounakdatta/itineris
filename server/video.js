@@ -3,31 +3,14 @@
 // plays (H.264 .mp4 at most 1280 px, faststart, AAC) plus a poster frame that
 // goes through the same 1600/960/400 tiers as a photo. ffmpeg/ffprobe do the
 // work; the parsers here are pure so they can be tested without them.
-import { spawn } from "node:child_process";
+import { rename, stat, unlink } from "node:fs/promises";
 import tzlookup from "tz-lookup";
+import { run } from "./apart.js";
 
 export const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv|3gp|3g2|avi|mts|m2ts)$/i;
 export const isVideo = (filename, mime) => (mime ?? "").toLowerCase().startsWith("video/") || VIDEO_EXT.test(filename ?? "");
 export const MAX_VIDEO_SECONDS = +(process.env.ITINERIS_MAX_VIDEO_SECONDS ?? 180);
 export const VIDEO_MAX_EDGE = 1280;
-
-export function run(cmd, args, { input = null, timeout = 15 * 60_000, maxBuffer = 64 * 1024 * 1024 } = {}) {
-  return new Promise((resolve, reject) => {
-    const p = spawn(cmd, args, { stdio: [input ? "pipe" : "ignore", "pipe", "pipe"] });
-    const out = [], err = []; let outLen = 0;
-    const t = setTimeout(() => { p.kill("SIGKILL"); reject(new Error(`${cmd} timed out`)); }, timeout);
-    p.stdout.on("data", (d) => { outLen += d.length; if (outLen <= maxBuffer) out.push(d); });
-    p.stderr.on("data", (d) => { err.push(d); if (err.length > 200) err.shift(); });
-    p.on("error", (e) => { clearTimeout(t); reject(new Error(`${cmd}: ${e.message}`)); });
-    p.on("close", (code) => {
-      clearTimeout(t);
-      const stderr = Buffer.concat(err).toString("utf8");
-      if (code !== 0) return reject(new Error(`${cmd} exited ${code}: ${stderr.trim().split("\n").slice(-3).join(" | ").slice(0, 400)}`));
-      resolve({ stdout: Buffer.concat(out), stderr });
-    });
-    if (input) p.stdin.end(input);
-  });
-}
 
 // "+37.7619-122.4194+010.000/" (Apple) or "+01.2807+103.8504/" (Android) -> { lat, lng }
 export function parseIso6709(s) {
@@ -83,26 +66,51 @@ export function videoTime(probe) {
   return { t: utcToLocal(utcMs, "UTC"), tz: "unknown" };
 }
 
-export async function probe(file) {
-  const { stdout } = await run("ffprobe", ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", file], { timeout: 60_000 });
-  return parseProbe(JSON.parse(stdout.toString("utf8")));
+// Files with the picture in them. Left to itself ffmpeg also takes a playlist or
+// a list of files for a video, whatever it is called, and goes and opens what is
+// written there: a way for a stranger to have it read something else.
+const AS_FILE = ["-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,avi,mpegts,mpeg,asf"];
+// Two at a time, for reading as for writing. Left to itself ffmpeg takes a whole
+// frame more for every core there is, and one of 8K is fifty megabytes.
+const TWO = ["-threads", "2"];
+
+const look = async (file) => JSON.parse(await run("ffprobe", ["-v", "error", ...AS_FILE, "-print_format", "json", "-show_format", "-show_streams", file], { timeout: 60_000 }));
+export const probe = async (file) => parseProbe(await look(file));
+
+// What a camera writes beside the picture: where it stood to a few metres, when,
+// and which phone it was. None of it goes into a video other people can fetch.
+const BARE = ["-map_metadata", "-1", "-map_chapters", "-1", "-sn", "-dn"];
+const PLAIN = /^(major_brand|minor_version|compatible_brands|encoder|language|handler_name|vendor_id)$/;
+export async function carriesTags(file) {
+  const { format, streams = [] } = await look(file);
+  return [format, ...streams].some((x) => Object.keys(x?.tags ?? {}).some((k) => !PLAIN.test(k)));
+}
+// The same video, picture for picture, without them.
+export async function stripTags(file) {
+  const bare = `${file}.tmp`;
+  try {
+    await run("ffmpeg", ["-v", "error", "-y", ...AS_FILE, "-i", file, "-c", "copy", ...BARE, "-movflags", "+faststart", "-f", "mp4", bare]);
+    await rename(bare, file);
+  } catch (e) { await unlink(bare).catch(() => {}); throw e; }
 }
 
+// Longest edge <= `edge`, the other one even.
+const within = (edge) => `scale='if(gte(iw,ih),min(${edge},iw),-2)':'if(gte(iw,ih),-2,min(${edge},ih))'`;
+
 // One frame as PNG (a second in, or the first frame of a very short clip).
-export async function posterFrame(file, duration) {
+export async function posterFrame(file, duration, out, { maxEdge }) {
   const at = duration && duration > 1.5 ? 1 : 0;
-  const { stdout } = await run("ffmpeg", ["-v", "error", "-ss", String(at), "-i", file, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"], { timeout: 120_000 });
-  if (!stdout.length) throw new Error("could not extract a poster frame");
-  return stdout;
+  await run("ffmpeg", ["-v", "error", "-y", "-ss", String(at), ...AS_FILE, ...TWO, "-i", file, "-frames:v", "1", "-vf", `${within(maxEdge)},format=rgb24`, "-f", "image2", "-update", "1", "-vcodec", "png", out], { timeout: 120_000 });
+  await stat(out).catch(() => { throw new Error("could not extract a poster frame"); });
 }
 
 // H.264 + AAC .mp4, longest edge <= maxEdge, even dimensions, rotation baked
-// in, moov atom first so playback starts before the download ends. Niced and
-// limited to two threads: this shares a small box with everything else.
+// in, moov atom first so playback starts before the download ends. Two threads:
+// this shares a small box with everything else. It stops at the longest a video
+// may be, whatever the file said about its own length, and at 8 Mbit/s, which is
+// far more than a picture this size asks for unless it is made to.
 export async function transcode(file, out, { maxEdge = VIDEO_MAX_EDGE } = {}) {
-  const vf = `scale='if(gte(iw,ih),min(${maxEdge},iw),-2)':'if(gte(iw,ih),-2,min(${maxEdge},ih))',format=yuv420p`;
-  const args = ["-v", "error", "-y", "-i", file, "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-profile:v", "high", "-level", "4.1",
-    "-movflags", "+faststart", "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-threads", "2", out];
-  try { await run("nice", ["-n", "10", "ffmpeg", ...args]); }
-  catch (e) { if (/^nice: /.test(e.message)) await run("ffmpeg", args); else throw e; }
+  await run("ffmpeg", ["-v", "error", "-y", ...AS_FILE, ...TWO, "-i", file, "-t", String(MAX_VIDEO_SECONDS), ...BARE, "-vf", `${within(maxEdge)},format=yuv420p`,
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-maxrate", "8M", "-bufsize", "16M", "-profile:v", "high", "-level", "4.1",
+    "-movflags", "+faststart", "-c:a", "aac", "-b:a", "128k", "-ac", "2", ...TWO, out]);
 }

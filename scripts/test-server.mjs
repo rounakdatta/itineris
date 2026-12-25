@@ -2,15 +2,17 @@
 // through the HTTP API, curates galleries, and checks what lands on disk --
 // in the private library AND in the public projections nginx would serve.
 import { spawn } from "node:child_process";
-import { createServer } from "node:http";
+import { createServer, request } from "node:http";
+import { connect } from "node:net";
 import { FIELD_MASK } from "../server/places.js";
-import { mkdtemp, readFile, writeFile, access, rm, mkdir, cp, readdir } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, access, rm, mkdir, cp, readdir, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import sharp from "sharp";
 import { fakeJpeg as jpeg } from "./lib/fakejpeg.mjs";
 import { uidFor } from "../server/auth.js";
 import { execFileSync } from "node:child_process";
+import { crc32 } from "node:zlib";
 
 const WHO = "tester@example.com";
 // One person's journal is a directory named after them; the pre-0.21 layout is
@@ -71,7 +73,7 @@ const fakePlaces = createServer((req, res) => {
     if (/refuse/i.test(q.textQuery ?? "")) { res.writeHead(403, { "content-type": "application/json" }); return res.end(JSON.stringify({ error: { message: "Places API (New) has not been used in project test before or it is disabled." } })); }
     const c = q.locationBias?.circle?.center ?? { latitude: 0, longitude: 0 };
     const places = /nowhere/i.test(q.textQuery ?? "") ? [] : [{ id: `ChIJfake${(q.textQuery ?? "").replace(/\W/g, "")}`, displayName: { text: q.textQuery }, rating: 4.3, userRatingCount: 24154, primaryTypeDisplayName: { text: "Hawker centre" }, googleMapsUri: "https://maps.google.com/?cid=4242", location: { latitude: c.latitude + 0.00027, longitude: c.longitude }, formattedAddress: "18 Raffles Quay, Singapore" }];
-    res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ places }));
+    setTimeout(() => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ places })); }, /slow/i.test(q.textQuery ?? "") ? 700 : 0);
   });
 });
 await new Promise((r) => fakePlaces.listen(4329, "127.0.0.1", r));
@@ -116,7 +118,8 @@ try {
   // =========================================================================
   console.log("--- fresh volume, seeded ---");
   const d1 = path.join(root, "fresh");
-  const s1 = await startServer({ port: 4322, dataDir: d1, env: PLACES_ENV });
+  let told = null;   // a published video that still says where it was taken
+  const s1 = await startServer({ port: 4322, dataDir: d1, env: { ...PLACES_ENV, ITINERIS_MAX_VIDEO_SECONDS: "5" } });
   try {
     ok("server up, seeded from seed/", s1.log().includes("(seeded)"), s1.log().trim().split("\n").pop());
     // `me` answers signed-out too, so the app can show a sign-in screen; every
@@ -156,6 +159,14 @@ try {
     ok("960px tier written for phones", a.media.medium?.endsWith("-960.webp") && (await exists(path.join(d1, a.media.medium))) && (await sharp(path.join(d1, a.media.medium)).metadata()).width === 960);
     const again = await s1.upload([["a2.jpg", A]]);
     ok("same bytes -> duplicate", again.body.created.length === 0 && again.body.duplicates[0].id === a.id);
+    // The answer to a phone can get lost. When it asks again, it has to know
+    // whether that is its own photo or one that was here before.
+    const T = [["t.jpg", await jpeg({ seed: 31, w: 800, h: 600 })]];
+    const tried = (await s1.upload(T, { uploadId: "phone-1", gallery: "sg2026demo" })).body.created[0];
+    const retry = (await s1.upload(T, { uploadId: "phone-1" })).body.duplicates[0], other = (await s1.upload(T, { uploadId: "laptop-9" })).body.duplicates[0];
+    ok("a try whose answer got lost is known by the name it went up under", retry.id === tried.id && retry.uploadId === "phone-1" && other.uploadId === "phone-1");
+    ok("...which is nobody else's business", !(await readFile(path.join(d1, "data", "galleries", "sg2026demo.json"), "utf8")).includes("phone-1"));
+    await s1.api("DELETE", `/creator/api/moments/${tried.id}`);
 
     // --- galleries CRUD ---
     const bad = await s1.api("POST", "/creator/api/galleries", { title: "   " });
@@ -166,7 +177,7 @@ try {
     ok("unknown ids are dropped", !g.body.momentIds.includes("nope"));
     let gf = await readJson(path.join(d1, "data", "galleries", `${gid}.json`));
     ok("public file materialised with 1 moment", gf.moments.length === 1 && gf.moments[0].id === a.id && gf.title === "For the family");
-    const PRIVATE = ["uploadedBy", "uploadedAt", "editedBy", "filename", "camera", "original", "createdBy"];
+    const PRIVATE = ["uploadedBy", "uploadedAt", "editedBy", "filename", "camera", "original", "createdBy", "uploadId"];
     const leaked = PRIVATE.filter((k) => JSON.stringify(gf).includes(`"${k}"`));
     ok("public projection leaks nothing private", leaked.length === 0, leaked.join(",") || "clean");
     ok("public projection keeps what the viewer needs", ["id", "t", "lat", "lng", "place", "caption", "tags", "media"].every((k) => k in gf.moments[0]) && "thumb" in gf.moments[0].media && "medium" in gf.moments[0].media);
@@ -268,14 +279,22 @@ try {
     const enriched = await until(async () => { const m = (await s1.api("GET", "/creator/api/moments")).body.find((x) => x.id === b.id); return m.google?.placeId ? m : null; });
     ok("a newly named place is looked up right after it is saved", !!enriched && enriched.google.rating === 4.3 && enriched.google.ratingCount === 24154 && enriched.google.type === "Hawker centre" && enriched.google.mapsUri === "https://maps.google.com/?cid=4242", JSON.stringify(enriched?.google));
     ok("...biased to the photo's spot", placesLog.length > asked && placesLog[placesLog.length - 1].q.locationBias.circle.center.latitude === 1.2807);
-    gf = await readJson(path.join(d1, "data", "galleries", `${gid}.json`));
-    const pubB = gf.moments.find((m) => m.id === b.id);
+    // Nobody is waiting for this one, so the library has it a moment before the
+    // gallery does: published means published.
+    const pubB = await until(async () => { const m = (await readJson(path.join(d1, "data", "galleries", `${gid}.json`))).moments.find((x) => x.id === b.id); return m.google ? m : null; });
     ok("...and published with the gallery: rating, count, kind, Google's link -- not the bookkeeping", JSON.stringify(Object.keys(pubB.google).sort()) === JSON.stringify(["mapsUri", "placeId", "rating", "ratingCount", "type"]), JSON.stringify(pubB.google));
     await s1.api("PATCH", `/creator/api/moments/${b.id}`, { place: "Nowhere Cafe" });
     const nothing = await until(async () => { const m = (await s1.api("GET", "/creator/api/moments")).body.find((x) => x.id === b.id); return m.google && m.google.placeId === null ? m : null; });
-    ok("renaming forgets the old details; 'nothing nearby' is remembered, not published", !!nothing && !(await readJson(path.join(d1, "data", "galleries", `${gid}.json`))).moments.find((m) => m.id === b.id).google);
+    ok("renaming forgets the old details; 'nothing nearby' is remembered, not published", !!nothing && await until(async () => !(await readJson(path.join(d1, "data", "galleries", `${gid}.json`))).moments.find((m) => m.id === b.id).google));
     const refused = await s1.api("POST", `/creator/api/moments/${b.id}/google`);
     ok("↻ asks again and reports nothing found", refused.status === 200 && refused.body.google?.placeId === null && !refused.body.placesError, JSON.stringify(refused.body.google));
+    // Renamed while Google was still answering about the old name: that answer
+    // used to land on the new one, and then nobody asked again.
+    await s1.api("PATCH", `/creator/api/moments/${b.id}`, { place: "Slow Cafe" });
+    await until(() => placesLog.some((l) => l.q?.textQuery === "Slow Cafe"));
+    await s1.api("PATCH", `/creator/api/moments/${b.id}`, { place: "Quick Cafe" });
+    const onto = await until(async () => (await s1.api("GET", "/creator/api/moments")).body.find((x) => x.id === b.id).google);
+    ok("a slow answer about the old name is not pinned on the new one", onto?.name === "Quick Cafe", JSON.stringify(onto));
     await s1.api("PATCH", `/creator/api/moments/${b.id}`, { place: "Refuse Me Kopitiam" });
     const err = await until(async () => (await s1.api("GET", "/creator/api/me")).body.places.lastError);
     ok("an API refusal (not enabled, bad key) is surfaced to the admin, not swallowed", /not been used/.test(err ?? ""), err);
@@ -315,14 +334,55 @@ try {
         ok("...all on disk, original kept", files.every(Boolean));
         const probe = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-print_format", "json", "-show_streams", "-show_format", path.join(d1, vid.media.src)]).toString());
         ok("...the copy is H.264 + AAC with the moov atom first (plays as it downloads)", probe.streams.some((s) => s.codec_name === "h264") && probe.streams.some((s) => s.codec_name === "aac") && (await readFile(path.join(d1, vid.media.src))).subarray(0, 64).toString("latin1").includes("moov"), probe.streams.map((s) => s.codec_name).join(","));
+        const written = JSON.stringify([probe.format, ...probe.streams].map((x) => x.tags));
+        ok("...and says nothing of where it was taken, or when", /"encoder"/.test(written) && !/1\.2807|2026-03-14|location|creation/i.test(written), written);
         ok("...shot when the file says, in the zone of where it says", vid.t === "2026-03-14T08:40:12+08:00" && vid.tz === "gps" && vid.lat === 1.2807 && vid.lng === 103.8504, `${vid.t} ${vid.tz} ${vid.lat},${vid.lng}`);
         const again = await s1.upload([["clip.mp4", await readFile(clip)]]);
         ok("the same clip again is a duplicate, not a second transcode", again.body.created.length === 0 && again.body.duplicates[0]?.id === vid.id);
+        // To ffmpeg a playlist is a video too, and so is a list of files, whatever it
+        // is called, and it goes and opens what is written there.
+        const pose = async (name, text) => {
+          const fd = new FormData(); fd.append("files", new Blob([text], { type: "video/mp4" }), name);
+          return j(await fetch(`${s1.BASE}/creator/api/upload`, { method: "POST", headers: H, body: fd }));
+        };
+        const seen = (await readdir(path.join(d1, path.dirname(vid.media.original)))).length;
+        const posing = [
+          await pose("list.mp4", `ffconcat version 1.0\nfile ${path.basename(vid.media.original)}\n`),
+          await pose("list.m3u8", `#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n${path.join(d1, vid.media.original)}\n#EXT-X-ENDLIST\n`),
+        ];
+        ok("a list of other files posing as a video is refused, and nothing it names is opened", posing.every((r) => r.status === 422 && !r.body.created.length && /whitelist|Not detecting m3u8/.test(r.body.errors[0].error)), JSON.stringify(posing.map((r) => [r.status, r.body.created?.length, r.body.errors?.[0]?.error?.slice(0, 90)])));
+        ok("...and leaves nothing behind", (await readdir(path.join(d1, path.dirname(vid.media.original)))).length === seen);
         await s1.api("PATCH", `/creator/api/galleries/${gid}`, { add: [vid.id] });
         const pubV = (await readJson(path.join(d1, "data", "galleries", `${gid}.json`))).moments.find((m) => m.id === vid.id);
         ok("...published with type, poster and duration, never the original", pubV?.media.type === "video" && pubV.media.poster && pubV.media.duration && !pubV.media.original, JSON.stringify(pubV?.media));
         const delV = await s1.api("DELETE", `/creator/api/moments/${vid.id}`);
         ok("deleting a video removes its copy and poster tiers, keeps the original", delV.status === 200 && !(await exists(path.join(d1, vid.media.src))) && !(await exists(path.join(d1, vid.media.poster))) && (await exists(path.join(d1, vid.media.original))));
+        // The line drops while ffmpeg is at work, and the phone sends it again.
+        // "Already here" used to come back at once, about a video that was not:
+        // what was written about it had nobody to go to.
+        const send = async () => { const { body } = await s1.upload([["clip.mp4", await readFile(clip)]], { uploadId: "phone-2" }); return { ...body, there: (await s1.api("GET", "/creator/api/moments")).body.filter((m) => m.id === vid.id).length }; };
+        const [one, two] = await Promise.all([send(), send()]);
+        ok("deleted, it can be added again; sent twice at once, it is made once", one.created.length + two.created.length === 1 && one.duplicates.length + two.duplicates.length === 1 && (await exists(path.join(d1, vid.media.src))), JSON.stringify([one, two]).slice(0, 200));
+        ok("...and nobody is told it is here before it is", one.there === 1 && two.there === 1, `${one.there} ${two.there}`);
+        await s1.api("DELETE", `/creator/api/moments/${vid.id}`);
+        // A file can leave its length out, and the limit went by what it said.
+        const long = path.join(root, "long.mkv");
+        execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=9:size=160x90:rate=5", "-c:v", "libx264", "-f", "matroska", "-live", "1", long], { stdio: "ignore" });
+        const [cut] = (await s1.upload([["long.mkv", await readFile(long)]])).body.created;
+        const lasts = +JSON.parse(execFileSync("ffprobe", ["-v", "error", "-print_format", "json", "-show_format", path.join(d1, cut.media.src)]).toString()).format.duration;
+        ok("a video that does not say how long it is stops at the limit all the same", cut.media.duration === null && lasts > 4 && lasts < 6, `${lasts} s`);
+        // A clip of one frame that says it has sixty million: a list longer than all
+        // the memory there is.
+        const one1 = path.join(root, "one.mp4");
+        execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "color=s=64x48:r=1:d=1", "-frames:v", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", one1], { stdio: "ignore" });
+        const says = await readFile(one1), table = (k) => says.indexOf(k) + 8;
+        for (const at of [table("stts") + 4, table("stsc") + 8, table("stsz") + 4]) says.writeUInt32BE(60e6, at);
+        says.writeUInt32BE(1, table("stsz"));
+        const listed = await pose("one.mp4", says);
+        ok("a video that asks for more memory than there is does not open, and that is all", listed.status === 422 && !listed.body.created.length && s1.server.exitCode === null && (await fetch(`${s1.BASE}/creator/healthz`)).status === 200, JSON.stringify(listed.body).slice(0, 300));
+        // One from before 0.27, for the restart further down.
+        await writeFile(path.join(d1, cut.media.src), await readFile(clip));
+        told = path.join(d1, cut.media.src);
       }
     }
 
@@ -331,6 +391,11 @@ try {
     ok("DELETE moment keeps original, removes derivatives", del.status === 200 && (await exists(path.join(d1, c.media.original))) && !(await exists(path.join(d1, c.media.src))) && !(await exists(path.join(d1, c.media.medium))));
     gf = await readJson(path.join(d1, "data", "galleries", `${gid}.json`));
     ok("deleted moment gone from public galleries", !gf.moments.some((m) => m.id === c.id) && !(await readJson(path.join(d1, "data", "galleries", "sg2026demo.json"))).moments.some((m) => m.id === c.id));
+    const kept = await readFile(path.join(d1, c.media.original));
+    const back = (await s1.upload([["c.jpg", C]])).body, inLib = (await s1.api("GET", "/creator/api/moments")).body.filter((m) => m.id === c.id);
+    ok("a deleted photo can be added again", back.created[0]?.id === c.id && back.duplicates.length === 0 && inLib.length === 1 && (await exists(path.join(d1, c.media.src))) && (await exists(path.join(d1, c.media.medium))), JSON.stringify(back.duplicates));
+    ok("...as a new one: private, and its original is the one that was kept", inLib[0]?.galleries.length === 0 && kept.equals(await readFile(path.join(d1, c.media.original))));
+    await s1.api("DELETE", `/creator/api/moments/${c.id}`);
     const gdel = await s1.api("DELETE", `/creator/api/galleries/${gid}`);
     ok("DELETE gallery removes its public file", gdel.status === 200 && !(await exists(path.join(d1, "data", "galleries", `${gid}.json`))));
     ok("...and home.json since it was home", !(await exists(path.join(d1, "data", "home.json"))));
@@ -377,7 +442,7 @@ try {
   try {
     ok("server reports existing", s3.log().includes("(existing)"));
     ok("stale public gallery file removed on boot", !(await exists(path.join(d1, "data", "galleries", "stale.json"))));
-    ok("library intact: 20 seed + a + b + d + the pinned upload", (await s3.api("GET", "/creator/api/moments")).body.length === 24, String((await s3.api("GET", "/creator/api/moments")).body.length));
+    ok("library intact: 20 seed + a + b + d + the pinned upload", (await s3.api("GET", "/creator/api/moments")).body.length === 24 + (told ? 1 : 0), String((await s3.api("GET", "/creator/api/moments")).body.length));
   } finally { s3.server.kill(); }
 
   // =========================================================================
@@ -386,17 +451,21 @@ try {
   const lib = await readJson(mine(d1, "moments.json"));
   const nPhotos = lib.filter((m) => /\.webp$/.test(m.media.src)).length;   // the seed's raster photo + the uploads that survived
   await writeFile(mine(d1, "moments.json"), JSON.stringify(lib.map((m) => ({ ...m, media: Object.fromEntries(Object.entries(m.media).filter(([k]) => k !== "medium")) }))));
-  // Derivatives live under the owner now; the seed's arrived before that and sit at the root.
-  for (const dir of [path.join(d1, "media"), path.join(d1, "media", MINE)]) {
-    for (const f of await readdir(dir).catch(() => [])) if (f.endsWith("-960.webp")) await rm(path.join(dir, f));
-  }
+  for (const m of lib) if (m.media.type === "photo" && m.media.medium) await rm(path.join(d1, m.media.medium));
+  // ...and what she uploaded, one of them in a gallery, was in a folder named
+  // after her address.
+  const shelf = lib.map((m) => m.media.src.split("/")).find((p) => p.length === 3)[1], hers = `media/${MINE}/`;
+  await rename(path.join(d1, "media", shelf), path.join(d1, "media", MINE));
+  await writeFile(mine(d1, "moments.json"), (await readFile(mine(d1, "moments.json"), "utf8")).replaceAll(`media/${shelf}/`, hers));
+  const [g1, ...rest] = await readJson(mine(d1, "galleries.json"));
+  await writeFile(mine(d1, "galleries.json"), JSON.stringify([{ ...g1, momentIds: [...g1.momentIds, lib.find((m) => m.media.src.startsWith(`media/${shelf}/`)).id] }, ...rest]));
   const s4 = await startServer({ port: 4325, dataDir: d1 });
   try {
     const photos = (ms) => ms.filter((m) => /\.webp$/.test(m.media.src));
     let ms = [];
     for (let i = 0; i < 300; i++) { ms = (await s4.api("GET", "/creator/api/moments")).body; if (photos(ms).length && photos(ms).every((m) => m.media.medium)) break; await new Promise((r) => setTimeout(r, 100)); }
     ok("every real photo has a medium copy again", nPhotos >= 4 && photos(ms).length === nPhotos && photos(ms).every((m) => m.media.medium), `${photos(ms).filter((m) => m.media.medium).length}/${photos(ms).length}`);
-    ok("the SVG placeholders were left alone", ms.filter((m) => !/\.webp$/.test(m.media.src)).every((m) => !m.media.medium) && (await mediaFiles(d1)).filter((f) => f.endsWith("-960.webp")).length === nPhotos);
+    ok("the SVG placeholders were left alone", ms.filter((m) => /\.svg$/.test(m.media.src)).every((m) => !m.media.medium) && new Set((await mediaFiles(d1)).filter((f) => f.endsWith("-960.webp")).map((f) => path.basename(f))).size === nPhotos + (told ? 1 : 0));
     const files = await Promise.all(photos(ms).map((m) => exists(path.join(d1, m.media.medium))));
     ok("...and the files exist", files.length === nPhotos && files.every(Boolean));
     const meta = await sharp(path.join(d1, photos(ms)[0].media.medium)).metadata();
@@ -404,8 +473,20 @@ try {
     // The library is written before the public files are re-materialised: wait for them.
     const pubOk = await until(async () => { const pubs = await Promise.all((await readdir(path.join(d1, "data", "galleries"))).map((f) => readJson(path.join(d1, "data", "galleries", f)))); return pubs.flatMap((g) => g.moments).filter((m) => /\.webp$/.test(m.media.src)).every((m) => m.media.medium) ? true : null; });
     ok("...visible in the public galleries", !!pubOk);
+    const now = photos(ms).find((m) => m.media.src.startsWith(`media/${shelf}/`))?.media.src ?? "", answers = async (rel) => (await fetch(`${s4.BASE}/${rel}`)).status;
+    const shown = (await Promise.all((await readdir(path.join(d1, "data", "galleries"))).map((f) => readFile(path.join(d1, "data", "galleries", f), "utf8")))).join("");
+    ok("a photo from before has an address that is no clue to whose it is", now !== "" && !JSON.stringify(ms).includes(hers) && shown.includes(`media/${shelf}/`) && !shown.includes(hers), now);
+    ok("...and the one it had still answers, for whoever has the gallery open", (await answers(now)) === 200 && (await answers(now.replace(shelf, MINE))) === 200);
+    const last = photos(ms).findLast((m) => m.media.src.startsWith(`media/${shelf}/`));
+    await s4.api("DELETE", `/creator/api/moments/${last.id}`);
+    ok("...unless it is deleted: then neither does", last.media.src !== now && (await answers(last.media.src)) === 404 && (await answers(last.media.src.replace(shelf, MINE))) === 404);
     const said = await until(async () => (s4.log().includes(`backfilled 960px copies for ${nPhotos} photos`) ? true : null));
     ok("server said so", !!said, s4.log().trim().split("\n").pop());
+    if (told) {
+      const left = () => execFileSync("ffprobe", ["-v", "error", "-print_format", "json", "-show_streams", "-show_format", told]).toString();
+      ok("a video from before that said where it was taken no longer does", !!(await until(async () => (/1\.2807|2026-03-14/.test(left()) ? null : true))) && /"h264"/.test(left()), left().slice(-300));
+      ok("...and is not taken apart again at the next start", /took what the camera had written out of 1 video\n/.test(s4.log()), s4.log());
+    }
   } finally { s4.server.kill(); }
 
   // =========================================================================
@@ -429,7 +510,8 @@ try {
     const adaId = up1.body.created[0].id, boId = up2.body.created[0].id;
     ok("each upload lands in its own library", (await ada("GET", "/creator/api/moments")).body.length === 1 && (await bo("GET", "/creator/api/moments")).body.length === 1);
     ok("...in its own folder on disk", (await exists(path.join(d5, "users", uidFor("ada@example.com"), "moments.json"))) && (await exists(path.join(d5, "users", uidFor("bo@example.com"), "moments.json"))));
-    ok("...with its own media, so one delete cannot break the other", (await readdir(path.join(d5, "media"))).sort().join() === [uidFor("ada@example.com"), uidFor("bo@example.com")].sort().join());
+    ok("...with its own media, so one delete cannot break the other", new Set([up1, up2].map((r) => path.dirname(r.body.created[0].media.src))).size === 2 && (await readdir(path.join(d5, "media"))).length === 2);
+    ok("...and the address of a photo is no clue to whose it is", ![uidFor("ada@example.com"), uidFor("bo@example.com")].some((uid) => JSON.stringify([up1.body.created[0].media.src, up2.body.created[0].media.src]).includes(uid)));
     ok("Ada cannot see Bo's photo", !(await ada("GET", "/creator/api/moments")).body.some((m) => m.id === boId));
     ok("Ada cannot edit Bo's photo", (await ada("PATCH", `/creator/api/moments/${boId}`, { place: "mine now" })).status === 404);
     ok("Ada cannot delete Bo's photo", (await ada("DELETE", `/creator/api/moments/${boId}`)).status === 404);
@@ -472,6 +554,15 @@ try {
     ok("nobody else can take that name", (await bo7("POST", "/creator/api/galleries", { title: "Mine now", slug: "singaporeeats" })).status === 400);
     ok("...not even by renaming into it", (await bo7("POST", "/creator/api/galleries", { title: "Other", slug: "othereats" })).status === 201
       && (await bo7("PATCH", `/creator/api/galleries/${(await bo7("GET", "/creator/api/galleries")).body.find((x) => x.slug === "othereats").id}`, { slug: "singaporeeats" })).status === 400);
+    // The two kinds of address are published side by side, so a name that is
+    // somebody's token was written over their gallery, front page or not.
+    const squat = (await bo7("GET", "/creator/api/galleries")).body.find((x) => x.slug === "othereats").id;
+    ok("...nor the address every gallery has from the start",
+      (await bo7("POST", "/creator/api/galleries", { title: "Mine now", slug: g.body.id })).status === 400
+      && (await bo7("PATCH", `/creator/api/galleries/${squat}`, { slug: g.body.id })).status === 400
+      && (await readJson(path.join(d7, "data", "galleries", `${g.body.id}.json`))).title === "Singapore eats");
+    const both = await Promise.all([ada7, bo7].map((who) => who("POST", "/creator/api/galleries", { title: "Same second", slug: "samesecond" })));
+    ok("two people who want one name in the same second: one of them has it", both.map((r) => r.status).sort().join() === "201,400" && /already somebody's gallery/.test(both.find((r) => r.status === 400).body.error), JSON.stringify(both.map((r) => r.status)));
     ok("...but keeping your own name is not 'taken by somebody else'", (await ada7("PATCH", `/creator/api/galleries/${g.body.id}`, { title: "Singapore eats!", slug: "singaporeeats" })).status === 200);
 
     for (const [bad, why] of [["creator", "reserved"], ["data", "reserved"], ["ab", "too short"], ["Has Space", "shape"], ["config.json", "filename"], ["-nope", "shape"]]) {
@@ -535,7 +626,8 @@ try {
       asked.length > 0 && asked.every((r) => r.q.travelMode === "WALK" && r.key === "test-places"), JSON.stringify(asked[0]?.q?.travelMode));
     ok("...for only the two fields it publishes", asked.every((r) => r.mask === "routes.distanceMeters,routes.polyline.encodedPolyline"), asked[0]?.mask);
 
-    const pub9 = await readJson(path.join(d9, "data", "galleries", `${home.id}.json`));
+    // Cached first and published right after; this waits for the second.
+    const pub9 = await until(async () => { const f = await readJson(path.join(d9, "data", "galleries", `${home.id}.json`)); return f.walks ? f : null; });
     ok("the routed walks reach the published gallery", Object.keys(pub9.walks ?? {}).length === Object.keys(walked).length, `${Object.keys(pub9.walks ?? {}).length} published`);
     const one = Object.values(pub9.walks)[0];
     ok("...each carrying the real distance and the shape of the walk", Number.isFinite(one.m) && typeof one.p === "string" && one.p.length > 0, JSON.stringify(one).slice(0, 90));
@@ -546,6 +638,12 @@ try {
     await ada9("PATCH", `/creator/api/galleries/${home.id}`, { description: "again" });
     await new Promise((r) => setTimeout(r, 1200));
     ok("re-publishing asks Google nothing", routesLog.length === afterFirst, `${routesLog.length - afterFirst} more requests`);
+    // The box ticked over and over while the first round is still being asked.
+    await rm(path.join(d9, "library", "walks.json"));
+    await Promise.all(Array.from({ length: 12 }, () => ada9("PATCH", `/creator/api/galleries/${home.id}`, { route: true })));
+    await until(async () => Object.keys(await readJson(path.join(d9, "library", "walks.json")).catch(() => ({}))).length === Object.keys(walked).length, 25000);
+    await new Promise((r) => setTimeout(r, 500));
+    ok("asked for twelve times at once, a hop is still one lookup", routesLog.length - afterFirst === asked.length, `${routesLog.length - afterFirst} requests for ${asked.length} hops`);
 
     // A gallery that stops asking keeps the cache but loses the publication.
     await ada9("PATCH", `/creator/api/galleries/${home.id}`, { route: false });
@@ -655,6 +753,110 @@ try {
   } finally { s8.server.kill(); }
 
   // =========================================================================
+  console.log("--- a stranger who takes more than their share ---");
+  // Anybody may sign in, and the machine is somebody's. The first to sign in is
+  // the owner, and what follows is for everybody after them.
+  const d10 = path.join(root, "guests");
+  const s10 = await startServer({ port: 4337, dataDir: d10, seedDir: "", env: { ...PLACES_ENV, ITINERIS_JOURNAL_GB: "0.00001", ITINERIS_KEEP_FREE_GB: "0", ITINERIS_GUEST_LOOKUPS: "30" } });
+  const as10 = (email, base = s10.BASE) => ({
+    api: async (method, p, body) => j(await fetch(`${base}${p}`, { method, headers: { "remote-email": email, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) })),
+    send: async (...bufs) => { const fd = new FormData(); bufs.forEach((b, i) => fd.append("files", new Blob([b], { type: "image/jpeg" }), `${i}.jpg`)); return j(await fetch(`${base}/creator/api/upload`, { method: "POST", headers: { "remote-email": email }, body: fd })); },
+  });
+  const photo = (seed) => jpeg({ seed, w: 900, h: 1200, date: "2026:03:14 09:00:00", offset: "+08:00" });
+  try {
+    const [owner, guest] = [as10("ada@example.com"), as10("bo@example.com")];
+    const shots = await Promise.all([1, 2, 3, 4, 5, 6].map(photo));
+    const owns = await owner.send(...shots), stays = await guest.send(...shots);
+    ok("a guest's journal is full at some point, and says so", stays.body.created.length >= 1 && stays.body.errors.length >= 1 && stays.body.errors.every((e) => e.error === "This journal is full: 0.00001 GB is the most it holds."), JSON.stringify([stays.body.created.length, stays.body.errors]));
+    ok("...what did not fit is nowhere", (await readdir(path.join(d10, "originals", uidFor("bo@example.com")))).length === stays.body.created.length && (await readdir(path.join(d10, "incoming"))).length === 0);
+    ok("...and the owner's never is", owns.body.created.length === 6 && owns.body.errors.length === 0, JSON.stringify(owns.body.errors));
+
+    // Read to the end before anything else was asked, and by a route that
+    // asks nobody who they are. Told so, or hung up on while still talking.
+    const flood = "x".repeat(2 * 1024 * 1024);
+    const pour = (body) => fetch(`${s10.BASE}/creator/api/views/nosuchgallery`, { method: "POST", body, duplex: "half" }).then((r) => r.status, () => "hung up");
+    const floods = [await pour(flood), await pour(new Blob([flood]).stream())];
+    await new Promise((r) => setTimeout(r, 700));   // for it to have hung up, if it is going to
+    floods.push(await pour("{}"));
+    ok("nobody can send two megabytes of words, whether they say so or not", [413, "hung up"].includes(floods[0]) && [413, "hung up"].includes(floods[1]) && floods[2] === 404, floods.join());
+
+    // A photo is one word, and that word was given a megabyte.
+    ok("...nor two thousand letters to somebody who counts looks", (await pour(`{"moment":"${"x".repeat(2000)}"}`)) === 413);
+
+    // Three kilobytes that say they are a picture of 256 megapixels, all of it
+    // needed at once. The whole server went down with it.
+    const huge = await sharp({ create: { width: 80, height: 60, channels: 3, background: "#2a6" } }).png({ progressive: true }).toBuffer();
+    huge.writeUInt32BE(16000, 16); huge.writeUInt32BE(16000, 20); huge.writeUInt32BE(crc32(huge.subarray(12, 29)), 29);
+    const di = as10("di@example.com"), opened = await di.send(huge);
+    ok("a picture that asks for more memory than there is does not open, and that is all", opened.status === 422 && opened.body.errors[0].error === "this is too large to open here" && s10.server.exitCode === null && (await di.send(shots[0])).status === 200, JSON.stringify(opened.body));
+
+    const id = stays.body.created[0].id;
+    const tagged = await guest.api("PATCH", `/creator/api/moments/${id}`, { tags: Array.from({ length: 500 }, (_, i) => `tag ${i}`) });
+    ok("a photo has as many tags as anybody can read", tagged.body.tags.length === 30, String(tagged.body.tags.length));
+
+    // Uploads that never finish. One more than fits is sent away to try again,
+    // and once they have given up there is room again.
+    const slow = Array.from({ length: 6 }, () => { const r = request(`${s10.BASE}/creator/api/upload`, { method: "POST", headers: { "remote-email": "cy@example.com", "content-type": "multipart/form-data; boundary=x" } }); r.on("error", () => {}); r.write('--x\r\ncontent-disposition: form-data; name="files"; filename="a.jpg"\r\ncontent-type: image/jpeg\r\n\r\nhalf a pho'); return r; });
+    const cy = as10("cy@example.com");
+    await until(async () => (await readdir(path.join(d10, "incoming"))).length === 6);
+    ok("six uploads that hang do not make room for a seventh", (await cy.send(shots[0])).status === 503);
+    ok("...nor stand in anybody else's way", (await owner.send(await photo(7))).body.created.length === 1);
+    for (const r of slow) r.destroy();
+    ok("...and leave nothing behind when they give up", !!(await until(async () => ((await cy.send(shots[0])).status === 200 && (await readdir(path.join(d10, "incoming"))).length === 0 ? true : null))));
+
+    // The same with words that never end: nine of them, and one is told so.
+    const half = Array.from({ length: 9 }, () => { const r = request(`${s10.BASE}/creator/api/galleries`, { method: "POST", headers: { "remote-email": "cy@example.com", "content-type": "application/json", "content-length": "1000" } }); r.on("error", () => {}); r.write('{"title":'); return r; });
+    const ninth = await Promise.race([new Promise((r) => setTimeout(r, 8000, "nobody is")), ...half.map((r) => new Promise((done) => r.on("response", (x) => done(x.statusCode))))]);
+    const others = await Promise.all([owner, guest].map((x) => x.api("GET", "/creator/api/moments")));
+    ok("eight requests that hang do not make room for a ninth, nor stand in anybody else's way", ninth === 503 && others.every((r) => r.status === 200), `${ninth} ${others.map((r) => r.status)}`);
+    for (const r of half) r.destroy();
+    ok("...and are forgotten when they give up", !!(await until(async () => ((await cy.api("GET", "/creator/api/moments")).status === 200 ? true : null))));
+    // A phone that lost its line the moment it had spoken was gone before it was
+    // counted, and then counted for ever: a few of those, and it could send nothing
+    // more until the next restart.
+    const drop = (ms) => new Promise((done) => { const s = connect(+new URL(s10.BASE).port, "127.0.0.1", () => { s.write("POST /creator/api/upload HTTP/1.1\r\nhost: x\r\nremote-email: ada@example.com\r\ncontent-type: multipart/form-data; boundary=x\r\ncontent-length: 1000\r\n\r\n"); setTimeout(() => s.resetAndDestroy(), ms); }); s.on("error", () => {}).on("close", done); });
+    for (let i = 0; i < 20; i++) await Promise.all([0, 0, 0, 0, 1, 1].map(drop));
+    ok("...and so is a line that drops as soon as it has spoken", !!(await until(async () => ((await owner.send(shots[0])).status === 200 ? true : null))));
+
+    const askedBefore = placesLog.length, last = [];
+    for (let i = 0; i < 40; i++) last.push((await as10(i % 2 ? "bo@example.com" : "cy@example.com").api("GET", `/creator/api/places/search?q=cafe${i}`)).status);
+    for (let i = 0; i < 9; i++) last.push((await as10("di@example.com").api("GET", `/creator/api/places/search?q=tea${i}`)).status);
+    ok("guests have so many lookups a day, one of them half of that, and no more reach Google", last.filter((x) => x === 200).length === 30 && last.slice(30).every((x) => x === 429) && placesLog.length - askedBefore === 30, `${placesLog.length - askedBefore} asked, ${last.join()}`);
+    ok("...while the owner goes on looking", (await owner.api("GET", "/creator/api/places/search?q=cafe")).status === 200);
+  } finally { s10.server.kill(); }
+  // One guest whose journal was cut short, and another's that is as thick as they
+  // come, read by everything they have at once.
+  const book = (email) => path.join(d10, "users", uidFor(email), "moments.json");
+  await writeFile(book("cy@example.com"), "");
+  const thick = Array.from({ length: 390 }, (_, i) => ({ id: `pthick${i}`, t: "2026-03-14T08:40:00+08:00", place: "", tags: [], media: { type: "photo", src: `media/x/${i}.webp`, w: 3, h: 4 }, caption: "long", captions: Array.from({ length: 5 }, () => ({ text: "é".repeat(2000) })) }));
+  await writeFile(book("di@example.com"), JSON.stringify(thick));
+  const s13 = await startServer({ port: 4340, dataDir: d10, seedDir: "", env: { ITINERIS_JOURNAL_GB: "0", ITINERIS_KEEP_FREE_GB: "0" } });
+  try {
+    const [owner, cy, di] = ["ada", "cy", "di"].map((n) => as10(`${n}@example.com`, s13.BASE));
+    ok("a journal that cannot be read is one person's trouble, and the server starts", (await owner.api("GET", "/creator/api/moments")).status === 200 && (await cy.api("GET", "/creator/api/moments")).status === 500, s13.log().slice(0, 300));
+    const all = Array.from({ length: 60 }, () => di.api("GET", "/creator/api/library").then((r) => r.status));
+    const t0 = Date.now(), save = await owner.api("POST", "/creator/api/galleries", { title: "Meanwhile" }), took = Date.now() - t0, said = await Promise.all(all);
+    ok("of sixty readings at once of the thickest journal there is, most are told to wait", said.every((x) => [200, 503].includes(x)) && said.filter((x) => x === 200).length >= 8 && said.filter((x) => x === 503).length >= 30, said.join());
+    ok("...while the owner goes on writing", save.status === 201 && took < 5000, `${save.status} in ${took} ms`);
+  } finally { s13.server.kill(); }
+  await rm(path.dirname(book("cy@example.com")), { recursive: true });
+  // The same volume, on a disk that is as good as full.
+  const s11 = await startServer({ port: 4338, dataDir: d10, seedDir: "", env: { ITINERIS_KEEP_FREE_GB: "1000000" } });
+  try {
+    const owner = as10("ada@example.com", s11.BASE), had = (await owner.api("GET", "/creator/api/moments")).body;
+    const said = [await owner.send(await photo(8)), await owner.api("PATCH", `/creator/api/moments/${had[0].id}`, { place: "Maxwell" })];
+    ok("with the disk nearly full nothing is added, by anybody, and it says why", had.length === 7 && said.every((r) => r.status === 507 && /no room left/.test(r.body.error)), JSON.stringify(said));
+    ok("...what is there can be read, and taken away", (await owner.api("DELETE", `/creator/api/moments/${had[0].id}`)).status === 200 && (await owner.api("GET", "/creator/api/moments")).body.length === 6);
+  } finally { s11.server.kill(); }
+  // ...and on one with less free than the owner may still need.
+  const s12 = await startServer({ port: 4339, dataDir: d10, seedDir: "", env: { ITINERIS_JOURNAL_GB: "1000000", ITINERIS_KEEP_FREE_GB: "0" } });
+  try {
+    const [owner, guest] = [as10("ada@example.com", s12.BASE), as10("bo@example.com", s12.BASE)], id = (await guest.api("GET", "/creator/api/moments")).body[0].id;
+    ok("guests stop adding photos while the owner still can", (await guest.send(await photo(9))).status === 507 && (await owner.send(await photo(9))).body.created?.length === 1);
+    ok("...and go on writing about the ones they have", (await guest.api("PATCH", `/creator/api/moments/${id}`, { place: "Maxwell" })).status === 200);
+  } finally { s12.server.kill(); }
+
+  // =========================================================================
   console.log("--- signing in with Google, for real (against a fake Google) ---");
   const d6 = path.join(root, "oauth");
   const s6 = await startServer({ port: 4327, dataDir: d6, seedDir: "", env: {
@@ -673,8 +875,27 @@ try {
     const jar = (start.headers.getSetCookie?.() ?? []).map((c) => c.split(";")[0]).join("; ");
     ok("...behind a state cookie", /itineris_oauth=/.test(jar));
 
-    ok("a callback with the wrong state is refused", (await fetch(`${s6.BASE}/creator/auth/callback?code=good&state=forged`, { headers: { cookie: jar }, redirect: "manual" })).status === 400);
-    ok("a callback with no state cookie at all is refused", (await fetch(`${s6.BASE}/creator/auth/callback?code=good&state=${state}`, { redirect: "manual" })).status === 400);
+    // It is signed, like a session, and it was signed with the same key.
+    const posing = { cookie: jar.replace("itineris_oauth=", "itineris_session="), "content-type": "application/json" };
+    ok("...which is not a session, however it is handed over",
+      (await fetch(`${s6.BASE}/creator/api/library`, { headers: posing })).status === 401 && (await j(await fetch(`${s6.BASE}/creator/api/me`, { headers: posing }))).body.signedIn === false);
+
+    // These used to be a bare 400 page of their own. Refused is still refused --
+    // no session, ever -- but the person goes back to the page with the button,
+    // still headed where they were going, and it is that page that says so.
+    const call = async (query, cookie = jar) => { const r = await fetch(`${s6.BASE}/creator/auth/callback?${query}`, { headers: cookie ? { cookie } : {}, redirect: "manual" }); return { status: r.status, to: r.headers.get("location"), session: (r.headers.getSetCookie?.() ?? []).some((c) => /^itineris_session=./.test(c)) }; };
+    const refused = (r, to) => r.status === 302 && r.to === to && !r.session;
+    const forged = await call("code=good&state=forged");
+    ok("a callback with the wrong state is refused, back where they were", refused(forged, "/creator/?tab=galleries&trouble=again"), JSON.stringify(forged));
+    const lost = await call(`code=good&state=${state}`, "");
+    ok("a callback with no state cookie at all is refused", refused(lost, "/creator/?trouble=again"), JSON.stringify(lost));
+    ok("a code Google does not honour is refused", refused(await call(`code=bad&state=${encodeURIComponent(state)}`), "/creator/?tab=galleries&trouble=again"));
+    ok("pressing Cancel at Google is not a fault to report", refused(await call("error=access_denied"), "/creator/?tab=galleries"));
+    const away = await fetch(`${s6.BASE}/creator/auth/google?next=%2Fsomebody-elses-page`, { redirect: "manual" });
+    ok("...and the word never lands on a page that would not know it", refused(await call("code=good&state=x", (away.headers.getSetCookie?.() ?? []).map((c) => c.split(";")[0]).join("; ")), "/creator/?trouble=again"));
+    const outside = await fetch(`${s6.BASE}/creator/auth/google?next=${encodeURIComponent("/creator/..//evil.example")}`, { redirect: "manual" });
+    ok("...nor on another site, however the address is written", refused(await call("error=access_denied", (outside.headers.getSetCookie?.() ?? []).map((c) => c.split(";")[0]).join("; ")), "/creator/"));
+    ok("why is in the server's own log", /sign-in: the state did not match/.test(s6.log()) && /sign-in: /.test(s6.log()));
 
     const back = await fetch(`${s6.BASE}/creator/auth/callback?code=good&state=${encodeURIComponent(state)}`, { headers: { cookie: jar }, redirect: "manual" });
     const session = (back.headers.getSetCookie?.() ?? []).map((c) => c.split(";")[0]).find((c) => c.startsWith("itineris_session="));
@@ -687,7 +908,9 @@ try {
     ok("...and it is their own empty journal", (await j(await fetch(`${s6.BASE}/creator/api/library`, { headers: signed }))).body.moments.length === 0);
     ok("...filed under their address", await exists(path.join(d6, "users", uidFor("ada@example.com"), "moments.json")));
 
-    const tampered = session.replace(/.$/, (ch) => (ch === "A" ? "B" : "A"));
+    // The first character of the signature: the last one ends in two bits that
+    // carry nothing, so one time in sixteen changing it changes nothing.
+    const tampered = session.replace(/\.(.)/, (_, ch) => (ch === "A" ? ".B" : ".A"));
     ok("a tampered session cookie is not a session", (await fetch(`${s6.BASE}/creator/api/library`, { headers: { cookie: tampered } })).status === 401);
 
     const out = await fetch(`${s6.BASE}/creator/auth/signout`, { method: "POST", headers: { cookie: session }, redirect: "manual" });

@@ -137,9 +137,12 @@ export function redirectUriFor(req, configured, path = "/creator/auth/callback")
 }
 
 // Only ever send people back to a path on this site: `?next=https://evil` is
-// how an open redirect gets built.
+// how an open redirect gets built. Read the way a browser reads it, which takes
+// "/creator/..//evil" for "//evil", and a backslash for a slash.
 export function safeNext(next, fallback = "/creator/") {
-  const s = String(next ?? "");
-  if (!s.startsWith("/") || s.startsWith("//")) return fallback;
-  return s;
+  const here = "http://here";
+  try {
+    const to = new URL(String(next ?? ""), here), path = to.pathname + to.search + to.hash;
+    return String(next).startsWith("/") && to.origin === here && !path.startsWith("//") ? path : fallback;
+  } catch { return fallback; }
 }

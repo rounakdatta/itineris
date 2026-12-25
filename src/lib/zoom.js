@@ -11,12 +11,16 @@ export const isZoomed = (z) => z > 1 + ZOOM_EPS;
 // a portrait frame is letterboxed, and panning has to stop at the picture's
 // edge -- otherwise you drag the photo away into the blurred bands and it
 // looks broken.
-export function pictureBox(frame, media, contain) {
+//
+// Shown whole it can stand clear of the edges by `margin`, and it is never blown
+// up much past its own pixels: a 1600px photograph on a very large monitor is
+// better at its own size than soft at the monitor's.
+export const MAX_ENLARGE = 1.25;
+export function pictureBox(frame, media, contain, margin = 0) {
   const W = frame?.width ?? 0, H = frame?.height ?? 0;
   if (!(W > 0 && H > 0)) return null;
   const w = media?.w || W, h = media?.h || H;
-  // Mirrors the CSS: `object-fit: contain` for landscape, `cover` otherwise.
-  const fit = contain ? Math.min(W / w, H / h) : Math.max(W / w, H / h);
+  const fit = contain ? Math.min((W - 2 * margin) / w, (H - 2 * margin) / h, MAX_ENLARGE) : Math.max(W / w, H / h);
   return { W, H, iw: w * fit, ih: h * fit };
 }
 
