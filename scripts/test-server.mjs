@@ -408,6 +408,14 @@ try {
     // The shell is public on purpose -- it IS the sign-in screen, and the API
     // behind it is what checks identity (asserted at the top of this run).
     ok("creator UI served to anyone", (await fetch(`${s1.BASE}/creator/`)).status === 200);
+    // Untold, a browser goes by a file's age, and gave a new version the page of
+    // the old one to keep: the creator then stayed the old one, reload or not.
+    const lasts = async (at) => { const r = await fetch(`${s1.BASE}/creator/${at}`); return `${r.status} ${r.headers.get("cache-control")}`; };
+    const named = await Promise.all(["", "index.html", "sw.js", "manifest.webmanifest", "icon-192.png", "galleries"].map(lasts));
+    ok("...its page, and whatever else keeps its name, asked about again every time", named.every((s) => s === "200 no-cache"), named.join(" | "));
+    const runs = (await (await fetch(`${s1.BASE}/creator/`)).text()).match(/\/creator\/(assets\/[^"]+\.js)/)[1];
+    ok("...what it runs kept for good", (await lasts(runs)) === "200 public, max-age=31536000, immutable", await lasts(runs));
+    ok("...and what another version ran is gone, not the page under its name", (await lasts("assets/index-gone.js")).startsWith("404"), await lasts("assets/index-gone.js"));
     ok("creator UI SPA fallback", (await fetch(`${s1.BASE}/creator/galleries`, { headers: H })).status === 200);
     const moved = await fetch(`${s1.BASE}/admin/`, { redirect: "manual" });
     ok("/admin still takes old bookmarks to /creator", moved.status === 301 && moved.headers.get("location") === "/creator/", `${moved.status} ${moved.headers.get("location")}`);

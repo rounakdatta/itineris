@@ -22,8 +22,9 @@ export async function serveLikeProduction({ dir, dataDir, port, creator, config 
   const mime = [path.join(bin, "../../conf/mime.types"), "/etc/nginx/mime.types"].find(existsSync);
   const at = (...p) => path.join(dir, ...p);
   rmSync(dir, { recursive: true, force: true });
-  for (const d of ["conf", "logs", "tmp", "docroot"]) mkdirSync(at(d), { recursive: true });
-  for (const f of readdirSync(path.join(ROOT, "dist"))) if (!["data", "media"].includes(f)) symlinkSync(path.join(ROOT, "dist", f), at("docroot", f));
+  for (const d of ["conf", "logs", "tmp", "docroot/assets"]) mkdirSync(at(d), { recursive: true });
+  for (const f of readdirSync(path.join(ROOT, "dist"))) if (!["data", "media", "assets"].includes(f)) symlinkSync(path.join(ROOT, "dist", f), at("docroot", f));
+  for (const f of readdirSync(path.join(ROOT, "dist/assets"))) symlinkSync(path.join(ROOT, "dist/assets", f), at("docroot/assets", f));   // one by one: see release()
   for (const d of ["data", "media"]) symlinkSync(path.join(dataDir, d), at("docroot", d));
   if (config) writeFileSync(at("docroot/config.json"), JSON.stringify(config));
   writeFileSync(at("conf/security-headers.conf"), readFileSync(path.join(ROOT, "nginx/security-headers.conf")));
@@ -50,6 +51,17 @@ export async function serveLikeProduction({ dir, dataDir, port, creator, config 
       throw new Error(`nginx did not start: ${readFileSync(at("logs/error.log"), "utf8").trim()}`);
     },
     kill() { running?.kill(); running = null; },
+    // The next release, as far as a browser can tell: a page with another stamp,
+    // running another file, and a worker that keeps those two. What it replaces is
+    // gone, as it is from the image, and the build itself is not touched.
+    release(stamp) {
+      const read = (f) => readFileSync(at("docroot", f), "utf8"), put = (f, s) => { rmSync(at("docroot", f), { force: true }); writeFileSync(at("docroot", f), s); };
+      const page = read("index.html"), runs = page.match(/\/assets\/(index-[^"]+\.js)/)[1], next = `index-e2e${stamp}.js`, app = read(`assets/${runs}`);
+      rmSync(at("docroot/assets", runs));
+      put(`assets/${next}`, app);
+      put("index.html", page.replaceAll(runs, next).replace(/(name="itineris-version" content=")[^"]+/, `$1${stamp}`));
+      put("sw.js", read("sw.js").replaceAll(runs, next).replace(/version:"[^"]+"/, `version:"e2e${stamp}"`));
+    },
   };
   return nginx.start();
 }

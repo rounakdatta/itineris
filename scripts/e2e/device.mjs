@@ -2,7 +2,7 @@
 // is no network, what the site hands it to keep, and what a hand does to a
 // photo on it.
 import { execFileSync } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { setOffline, sleep } from "../browser.mjs";
 import { DEMO } from "../lib/world.mjs";
@@ -21,16 +21,25 @@ export async function offline({ ok, start, expect }) {
   const map = (u) => /maplibre-/.test(u);
   ok("the map's code is kept once used, apart from the site's own", (await kept("itineris-viewer-assets")).some(map) && !(await kept((await shells())[0])).some(map), (await kept("itineris-viewer-assets")).join());
 
-  const sw = path.join(w.nginx.docroot, "sw.js"), next = readFileSync(sw, "utf8").replace(/version:"[0-9a-f]{12}"/, 'version:"e2eupdated001"');
-  rmSync(sw); writeFileSync(sw, next);
+  // A tab left open while a release comes out is told; whoever opens the page
+  // after one is simply shown it. For a long time they were not: the page came
+  // off the device first, and what was new turned up a visit late.
+  const stamp = () => p.attr('meta[name="itineris-version"]', "content");
+  w.nginx.release("2.0.0");
   await p.ask(() => navigator.serviceWorker.getRegistration().then((r) => r.update()));
-  ok("a new version offers itself once it is ready", await p.seen("#itineris-update", 20000), await p.text("#itineris-update"));
-  ok("...with the old one cleared away, and the map not fetched again", (await shells()).join() === "itineris-viewer-shell-e2eupdated001" && (await kept("itineris-viewer-assets")).some(map), (await shells()).join());
+  ok("a page left open is offered the new version once it is ready", await p.seen("#itineris-update", 20000), await p.text("#itineris-update"));
+  ok("...with the old one cleared away, and the map not fetched again", (await shells()).join() === "itineris-viewer-shell-live-e2e2.0.0" && (await kept("itineris-viewer-assets")).some(map), (await shells()).join());
   await p.shot("1-a-new-version");
   const bad = await p.untidy("#itineris-update, .dock .sign, .chrome a, .chrome button");
   ok("...lying on nothing", !bad, bad);
   await p.press("#itineris-update"); await p.page.waitForSelector(".tick");
-  ok("one press and it is the new one, with nothing left to say", await p.gone("#itineris-update"));
+  ok("one press and it is the new one, with nothing left to say", (await stamp()) === "2.0.0" && await p.gone("#itineris-update"), await stamp());
+  w.nginx.release("3.0.0");
+  await p.reload(".tick");
+  ok("the first visit after a release shows it", (await stamp()) === "3.0.0", await stamp());
+  const caughtUp = await p.until(async () => (await caches.keys()).filter((n) => n.startsWith("itineris-viewer-shell-")).join() === "itineris-viewer-shell-live-e2e3.0.0" && navigator.serviceWorker.controller?.state === "activated", 20000);
+  await sleep(400);   // time enough to be told
+  ok("...and nobody is told to reload what is new already", caughtUp && !(await p.has("#itineris-update")), (await shells()).join());
 
   // One photo looked at while there is a network, and then there is none.
   await p.press(".tick"); await p.page.waitForSelector(".story img.media.loaded");
