@@ -411,8 +411,8 @@ try {
     // Untold, a browser goes by a file's age, and gave a new version the page of
     // the old one to keep: the creator then stayed the old one, reload or not.
     const lasts = async (at) => { const r = await fetch(`${s1.BASE}/creator/${at}`); return `${r.status} ${r.headers.get("cache-control")}`; };
-    const asked = await Promise.all(["", "index.html", "sw.js", "manifest.webmanifest", "icon-192.png", "galleries"].map(lasts));
-    ok("...its page, and whatever else keeps its name, asked about again every time", asked.every((s) => s === "200 no-cache"), asked.join(" | "));
+    const named = await Promise.all(["", "index.html", "sw.js", "manifest.webmanifest", "icon-192.png", "galleries"].map(lasts));
+    ok("...its page, and whatever else keeps its name, asked about again every time", named.every((s) => s === "200 no-cache"), named.join(" | "));
     const runs = (await (await fetch(`${s1.BASE}/creator/`)).text()).match(/\/creator\/(assets\/[^"]+\.js)/)[1];
     ok("...what it runs kept for good", (await lasts(runs)) === "200 public, max-age=31536000, immutable", await lasts(runs));
     ok("...and what another version ran is gone, not the page under its name", (await lasts("assets/index-gone.js")).startsWith("404"), await lasts("assets/index-gone.js"));
