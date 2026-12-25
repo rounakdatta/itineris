@@ -1,7 +1,8 @@
 // One service worker, two apps. Strategies:
-//   navigation  network first (2s), so a release is what the very next visit
-//               shows; else the kept shell, offline and on a 1 KB/s link alike.
-//               A page left open while a new version arrives offers a reload
+//   navigation  network first (2s, and 2 more for what a new page runs), so a
+//               release is what the very next visit shows; else the kept shell,
+//               offline and on a 1 KB/s link alike. A page left open while a new
+//               version arrives offers a reload
 //   shell       hashed assets: the version's own cache first, then the shared
 //               asset cache, then the network (stored for next time)
 //   data        network first (12s), else the last copy, marked X-Itineris-Cache
@@ -61,12 +62,12 @@ export function installSw(sw, { app, version, precache, keep = precache, indexUr
 
   // Up to 0.27.0 a page came off the device before the network was asked, so a
   // release was seen one visit late, by one app on one address at a time. Whoever
-  // has just opened such a page is taken to this version; ten seconds in they are
-  // in the middle of something, and the page itself offers a reload. This can go
-  // once nobody has a copy that old.
+  // has just opened such a page is taken to this version; a few seconds on they
+  // are in the middle of something, and the page itself offers a reload. This can
+  // go once nobody has a copy that old.
   async function moveOn() {
     const open = (await sw.clients.matchAll({ type: "window" })).filter((w) => kindOf(w.url) === "navigation");
-    if (!((await openFor(open)) < 10_000)) return;
+    if (!((await openFor(open)) < (asksFirst ? 5_000 : 10_000))) return;
     for (const w of open) w.navigate(w.url).catch(() => {});   // not awaited: that page waits for this worker to be done here
   }
   // A worker is not told when a page was opened, only when it was sent for itself,
@@ -77,7 +78,7 @@ export function installSw(sw, { app, version, precache, keep = precache, indexUr
   async function openFor(windows) {
     const since = Date.now() - began;
     if (!asksFirst) return since;
-    if (windows.length > 1) return Infinity;
+    if (windows.length > 1 || !windows.every((w) => w.focused)) return Infinity;   // or away, choosing photos
     const at = async (url, cacheName) => Date.parse((await caches.match(url, { cacheName }))?.headers.get("date"));
     return since + (await at(indexUrl, SHELL)) - (await at(asksFirst, DATA));
   }
@@ -86,21 +87,44 @@ export function installSw(sw, { app, version, precache, keep = precache, indexUr
   const marked = (res) => { const h = new Headers(res.headers); h.set("X-Itineris-Cache", "fallback"); return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h }); };
   const offline = () => new Response("", { status: 503, statusText: "offline" });
 
-  // A server between two versions (502, 503) is nothing to look at either.
+  const held = async (req) => (await caches.match(req, { cacheName: SHELL })) ?? (await caches.match(req, { cacheName: ASSETS }));
+  const hold = (req, res) => caches.open(ASSETS).then((c) => c.put(req, res)).catch(() => {});   // if there is room for it
+
+  // What the server says now, if it is here within two seconds, and what it runs
+  // within two more: that is on the device already, but for the first visit after
+  // a release, and a page without it is a white one. Failing that, the page that
+  // is kept, which has all of its own. A server between two versions (502, 503)
+  // has nothing to show either.
+  //
+  // Asked for anew, and not as the browser put it: for a tab brought back, or the
+  // way back, it would settle for the page in its own cache, however old.
   async function navigation(req) {
-    const live = fetch(req);
+    const live = fetch(req.url, { cache: "no-cache", redirect: "manual" });
     try {
       const res = await withTimeout(live, 2000);
+      if (res.ok) await withTimeout(bring(res.clone()), 2000);
       if (res.status < 500) return res;
     } catch { /* no network, or not enough of it */ }
     return (await caches.match(indexUrl, { cacheName: SHELL })) ?? live.catch(() => new Response("offline", { status: 503 }));
   }
+  async function bring(page) {
+    const runs = [...(await page.text()).matchAll(/(?:src|href)="([^"]*\/assets\/[^"]+\.(?:js|css))"/g)].map((m) => m[1]);
+    await Promise.all(runs.map(async (file) => {
+      if (await held(file)) return;
+      const res = await fetch(file);
+      if (!res.ok) throw new Error(`${file}: ${res.status}`);
+      // All of it here is what counts. A phone with no room left cannot hold it,
+      // nor take a newer worker, and would be shown the old page from then on.
+      await res.clone().blob();
+      await hold(file, res);
+    }));
+  }
   async function shellAsset(req) {
-    const hit = (await caches.match(req, { cacheName: SHELL })) ?? (await caches.match(req, { cacheName: ASSETS }));
+    const hit = await held(req);
     if (hit) return hit;
     try {
       const res = await fetch(req);
-      if (res.ok) (await caches.open(ASSETS)).put(req, res.clone());
+      if (res.ok) hold(req, res.clone());
       return res;
     } catch { return offline(); }
   }
