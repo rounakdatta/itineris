@@ -415,6 +415,8 @@ try {
     ok("...its page, and whatever else keeps its name, asked about again every time", named.every((s) => s === "200 no-cache"), named.join(" | "));
     const runs = (await (await fetch(`${s1.BASE}/creator/`)).text()).match(/\/creator\/(assets\/[^"]+\.js)/)[1];
     ok("...what it runs kept for good", (await lasts(runs)) === "200 public, max-age=31536000, immutable", await lasts(runs));
+    const sent = await fetch(`${s1.BASE}/creator/${runs}`, { headers: { "accept-encoding": "gzip" } });
+    ok("...and sent small", sent.headers.get("content-encoding") === "gzip" && (await sent.text()).length > 100_000, sent.headers.get("content-encoding"));
     ok("...and what another version ran is gone, not the page under its name", (await lasts("assets/index-gone.js")).startsWith("404"), await lasts("assets/index-gone.js"));
     ok("creator UI SPA fallback", (await fetch(`${s1.BASE}/creator/galleries`, { headers: H })).status === 200);
     const moved = await fetch(`${s1.BASE}/admin/`, { redirect: "manual" });

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { installSw } from "../src/sw/core.js";
 
 const origin = "https://itineris.taptappers.club";
@@ -7,7 +7,8 @@ const abs = (u) => (typeof u === "string" ? new URL(u, origin).href : u.url);
 // Just enough of the Cache API for the worker's code paths.
 class FakeCache {
   constructor() { this.map = new Map(); }
-  async addAll(urls) { for (const u of urls) { const r = await fetch(u); if (!r.ok) throw new Error(`addAll ${u}`); this.map.set(abs(u), r); } }
+  async add(u) { const r = await fetch(u); if (!r.ok) throw new Error(`add ${abs(u)}`); this.map.set(abs(u), r); }
+  async addAll(urls) { for (const u of urls) await this.add(u); }
   async put(req, res) { this.map.set(abs(req), res); }
   async match(req) { const r = this.map.get(abs(req)); return r ? r.clone() : undefined; }
   async keys() { return [...this.map.keys()].map((url) => ({ url })); }
@@ -21,7 +22,7 @@ class FakeCaches {
   async match(req, { cacheName } = {}) { for (const n of cacheName ? [cacheName] : this.stores.keys()) { const hit = await this.stores.get(n)?.match(req); if (hit) return hit; } return undefined; }
 }
 
-let caches, fetched, reloaded, network, sw, handlers, pending, open;
+let caches, fetched, reloaded, anew, network, sw, handlers, pending, open;
 const boot = (opts) => {
   handlers = {}; pending = [];
   sw = { location: { origin }, addEventListener: (t, fn) => (handlers[t] = fn), skipWaiting: vi.fn(async () => {}), clients: { claim: vi.fn(async () => {}), matchAll: async () => open } };
@@ -32,10 +33,10 @@ const request = async (url, extra = {}) => { let out = null; handlers.fetch({ re
 const body = (r) => r.text();
 
 beforeEach(() => {
-  caches = new FakeCaches(); fetched = []; reloaded = []; open = [];
+  caches = new FakeCaches(); fetched = []; reloaded = []; anew = []; open = [];
   network = (url) => new Response(`net:${new URL(url).pathname}`, { status: 200 });
   vi.stubGlobal("caches", caches);
-  vi.stubGlobal("fetch", vi.fn(async (req) => { const url = abs(req), at = new URL(url).pathname; fetched.push(at); if (req.cache === "reload") reloaded.push(at); return network(url); }));
+  vi.stubGlobal("fetch", vi.fn(async (req, how) => { const url = abs(req), at = new URL(url).pathname; fetched.push(at); if (req.cache === "reload") reloaded.push(at); if (how?.cache === "no-cache") anew.push(at); return network(url); }));
 });
 
 describe("worker: install and update", () => {
@@ -71,7 +72,7 @@ describe("worker: install and update", () => {
 });
 
 describe("worker: taking over from a version that showed its own page first", () => {
-  const window = (at) => ({ url: `${origin}${at}`, navigate: vi.fn(async () => {}) });
+  const window = (at) => ({ url: `${origin}${at}`, focused: true, navigate: vi.fn(async () => {}) });
   const moved = () => open.filter((w) => w.navigate.mock.calls.length).map((w) => w.navigate.mock.calls[0][0].slice(origin.length));
   const over = async (opts, took = 0) => {
     boot(opts); await fire("install");
@@ -100,9 +101,10 @@ describe("worker: taking over from a version that showed its own page first", ()
   });
   it("a browser that cannot do it does without", async () => {
     await caches.open("itineris-viewer-shell-b79291e5c892");
-    open = [{ url: `${origin}/`, navigate: async () => { throw new Error("NotSupportedError"); } }];
+    open = [window("/g/abc123abc123"), window("/")];
+    open[0].navigate.mockRejectedValue(new Error("NotSupportedError"));   // Safari before 16
     await over(viewer);
-    expect(sw.clients.claim).toHaveBeenCalled();
+    expect(moved()).toEqual(["/g/abc123abc123", "/"]);        // tried, and no harm done to the next
   });
 
   // In the creator there may be a caption half typed.
@@ -111,22 +113,23 @@ describe("worker: taking over from a version that showed its own page first", ()
   it.each([
     ["opened two seconds ago, and moved on", 2, ["/creator/"], ["/creator/"]],
     ["opened five minutes ago, and left alone", 300, ["/creator/"], []],
-    ["two of them open, and both left alone", 2, ["/creator/", "/creator/#galleries"], []],
+    ["two of them open, and both left alone", 2, ["/creator/", "/creator/?from=share"], []],
+    ["photos being chosen for it, and left alone", 2, ["/creator/"], [], false],
     ["nothing to tell how long it has been open, and left alone", null, ["/creator/"], []],
-  ])("the creator: %s", async (_, ago, at, expected) => {
+  ])("the creator: %s", async (_, ago, at, expected, focused = true) => {
     network = () => dated(0);
     await caches.open("itineris-creator-shell-e5c5300c0c78");
     if (ago !== null) await (await caches.open("itineris-creator-data")).put("/creator/api/me", dated(ago));
-    open = at.map(window);
+    open = at.map((a) => ({ ...window(a), focused }));
     await over(creator);
     expect(moved()).toEqual(expected);
   });
   it("the creator: opened just now on a line that took its time, and left alone", async () => {
     network = () => dated(0);
     await caches.open("itineris-creator-shell-e5c5300c0c78");
-    await (await caches.open("itineris-creator-data")).put("/creator/api/me", dated(4));
+    await (await caches.open("itineris-creator-data")).put("/creator/api/me", dated(2));
     open = [window("/creator/")];
-    await over(creator, 7000);
+    await over(creator, 4000);
     expect(moved()).toEqual([]);
   });
 });
@@ -140,6 +143,33 @@ describe("worker: serving", () => {
   it("a page is what the server says now, so a release is there on the very next visit", async () => {
     network = () => new Response("the next version");
     expect(await visit()).toBe("the next version");
+    expect(anew).toEqual(["/g/abc123abc123"]);                // and not what the browser has put by, which a tab brought back would get
+  });
+  describe("the first visit after a release, whose page runs what is not here yet", () => {
+    const next = '<script type="module" crossorigin src="/assets/index-3.js"></script><link rel="stylesheet" href="/assets/index-3.css">';
+    const later = (ms, r) => new Promise((done) => setTimeout(() => done(r), ms));
+    const shown = async (ms) => { let html = null; visit().then((t) => (html = t)); await vi.advanceTimersByTimeAsync(ms); return html; };
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it("waits for that, so that it opens whole", async () => {
+      network = (url) => (/index-3/.test(url) ? later(1200, new Response("code")) : new Response(next));
+      expect(await shown(1100)).toBeNull();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(await shown(0)).toBe(next);
+      fetched = [];
+      expect(await body(await request("/assets/index-3.js"))).toBe("code");
+      expect(fetched).toEqual([]);                            // here now, and not asked for twice
+    });
+    it("is the page that is kept when the line is too weak for it, and not a white one", async () => {
+      network = (url) => (/index-3/.test(url) ? later(60_000, new Response("code")) : new Response(next));
+      expect(await shown(1900)).toBeNull();
+      expect(await shown(2100)).toBe("net:/index.html");
+    });
+    it("...or when the server has the page and not the script, being halfway from one version to the other", async () => {
+      network = (url) => (/index-3/.test(url) ? new Response("not found", { status: 404 }) : new Response(next));
+      expect(await shown(10)).toBe("net:/index.html");
+    });
   });
   it("with no network it is the page that is kept, whichever was asked for", async () => {
     network = () => { throw new TypeError("Failed to fetch"); };

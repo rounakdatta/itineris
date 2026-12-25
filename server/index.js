@@ -3,6 +3,7 @@ import { readFile, rm, statfs } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { compress } from "hono/compress";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
@@ -697,6 +698,7 @@ app.use(`${BASE}/manifest.webmanifest`, async (c, next) => { await next(); c.res
 // one place an address has to be written out in full.
 const page = async (c) => { lasts(c); return c.html((await readFile(path.join(UI_DIR, "index.html"), "utf8")).replaceAll("__SITE__", escapeHtml(redirectUriFor(c.req, PUBLIC_URL, "")))); };
 app.get(`${BASE}/`, page);
+app.use(`${BASE}/assets/*`, compress());   // the script is 80 KB that way, and 250 as it is
 app.use(`${BASE}/*`, serveStatic({ root: UI_DIR, rewriteRequestPath: (p) => p.replace(new RegExp(`^${BASE}`), "") || "/", onFound: (_, c) => lasts(c) }));
 app.get(`${BASE}/assets/*`, (c) => c.notFound());   // of another version: the page in its place would be kept as a script
 app.get(`${BASE}/*`, page);
